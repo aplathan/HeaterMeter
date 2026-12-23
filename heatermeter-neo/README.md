@@ -150,12 +150,14 @@ Verified so far:
   compatibility test, all run against the simulator.
 * The arm64 `.deb` installs on a clean Debian Bookworm, and the daemon runs in
   simulator mode and serves the UI. Its dependencies are glibc only.
+* The 64-bit pi-gen image builds, and its contents were booted under systemd in
+  a container with `hm-sim` on the serial port: `heatermeter.txt` is applied,
+  and the daemon connects and serves the UI. It has not booted on a Pi yet.
 * The web UI was checked at desktop and phone (390 px) widths, in light and
   dark themes.
 
 Not yet verified on a real Raspberry Pi with a HeaterMeter board:
 
-* building the pi-gen image
 * the serial port on `/dev/serial0`
 * avrdude `linuxspi` flashing
 * NetworkManager wifi control: access point, captive portal, joining a network
