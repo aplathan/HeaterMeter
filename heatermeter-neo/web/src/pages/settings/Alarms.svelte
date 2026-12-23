@@ -1,8 +1,8 @@
 <script lang="ts">
-  import { post, setValues, type AlarmAction } from '../../lib/api'
-  import { live, refreshConfig, units } from '../../lib/live.svelte'
+  import { post, type AlarmAction } from '../../lib/api'
+  import { live, units } from '../../lib/live.svelte'
   import { t } from '../../lib/i18n.svelte'
-  import { action, cfg, daemon, saveSettings } from '../../lib/settings.svelte'
+  import { action, cfg, daemon, followConfig, saveDevice, saveSettings } from '../../lib/settings.svelte'
   import { num, unitSymbol } from '../../lib/format'
   import SaveBar from '../../components/SaveBar.svelte'
 
@@ -41,15 +41,11 @@
       if (alVal(th) !== alVal(base)) {
         // only send thresholds that changed (empty field = unchanged)
         const vals = th.flatMap((p, i) => p.map((x, j) => (enc(x) !== enc(base[i][j]) ? enc(x) : '')))
-        const r = await setValues({ al: vals.join(',') })
-        if (!r.ok) throw new Error(r.log)
+        await saveDevice({ al: vals.join(',') })
       }
-      if (actionsDirty) await saveSettings()
+      if (actionsDirty) await saveSettings('alarms')
       actionsDirty = false
-      await new Promise((res) => setTimeout(res, 500))
-      await refreshConfig()
-      th = fromConfig()
-      base = fromConfig()
+      reset()
       return t('saved')
     })
   }
@@ -58,6 +54,8 @@
     th = fromConfig()
     base = fromConfig()
   }
+
+  followConfig(() => alVal(th) !== alVal(base), reset)
 
   async function test(p: number, k: string) {
     await testAct.run(async () => {

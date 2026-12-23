@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { untrack } from 'svelte'
   import uPlot from 'uplot'
   import 'uplot/dist/uPlot.min.css'
   import type { History, Status } from '../lib/api'
@@ -26,7 +27,11 @@
 
   let el: HTMLDivElement | undefined = $state()
   let plot: uPlot | null = null
+  // Plain (non-reactive) copy of the history plus the live points added since
   let data: (number | null)[][] = [[], [], [], [], [], [], [], []]
+  let loaded: History | null = null
+  /** The user picked a range by dragging; leave the view alone until reset */
+  let zoomed = false
   let themeKey = $state(0)
 
   function css(name: string) {
@@ -41,7 +46,7 @@
       out.push(v === null ? null : v < 0 ? 0 : v)
       lid.push(v !== null && v < 0 ? 100 : null)
     }
-    return [h.time, h.sp, h.t0, h.t1, h.t2, h.t3, out, lid]
+    return [...[h.time, h.sp, h.t0, h.t1, h.t2, h.t3].map((a) => [...a]), out, lid]
   }
 
   function opts(width: number): uPlot.Options {
@@ -58,7 +63,14 @@
       width,
       height,
       cursor: { drag: { x: true, y: false }, points: { size: 7 } },
-      hooks: { setCursor: [() => legendLatest()] },
+      hooks: {
+        setCursor: [() => legendLatest()],
+        setSelect: [
+          (u) => {
+            if (u.select.width > 0) zoomed = true
+          },
+        ],
+      },
       scales: {
         x: { time: true },
         y: { auto: true, range: (_u, min, max) => [Math.floor((min ?? 0) / 25) * 25, Math.ceil(((max ?? 100) + 5) / 25) * 25] },
@@ -115,6 +127,7 @@
   function applyWindow() {
     if (!plot) return
     legendLatest()
+    if (zoomed) return
     const xs = data[0] as number[]
     if (!xs.length) return
     const last = xs[xs.length - 1]
@@ -131,12 +144,23 @@
   }
 
   // (Re)build when the element, history, names, unit or theme change
+  // only. Everything else is read untracked: status updates replace `names`
+  // every second and must not rebuild the plot.
+  const namesKey = $derived(names.join('|'))
   $effect(() => {
     void themeKey
-    void names.join('|')
+    void namesKey
     void unit
-    data = toData(history)
-    if (el) build()
+    void el
+    void history
+    untrack(() => {
+      if (history !== loaded) {
+        data = toData(history)
+        loaded = history
+        zoomed = false
+      }
+      build()
+    })
     return () => {
       plot?.destroy()
       plot = null
@@ -145,12 +169,19 @@
 
   $effect(() => {
     void windowSecs
-    applyWindow()
+    untrack(() => {
+      zoomed = false
+      applyWindow()
+    })
   })
 
   // Live append
   $effect(() => {
     void tick
+    untrack(appendLive)
+  })
+
+  function appendLive() {
     const s = status
     if (!plot || !s || !history) return
     const xs = data[0] as number[]
@@ -160,8 +191,16 @@
       s.lid > 0 ? 0 : s.fan.c, s.lid > 0 ? 100 : null]
     row.forEach((v, i) => data[i].push(v))
     plot.setData(data as uPlot.AlignedData, false)
+    // without this the plot is not redrawn while zoomed
+    if (zoomed) plot.redraw()
+    else applyWindow()
+  }
+
+  /** Double click: back to the selected time range (uPlot shows everything). */
+  function unzoom() {
+    zoomed = false
     applyWindow()
-  })
+  }
 
   $effect(() => {
     if (!el) return
@@ -180,7 +219,7 @@
   })
 </script>
 
-<div class="chart" bind:this={el}></div>
+<div class="chart" bind:this={el} ondblclick={unzoom} role="figure"></div>
 {#if history && history.time.length === 0}
   <div class="empty muted">{t('no_data')}</div>
 {/if}

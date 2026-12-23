@@ -116,16 +116,6 @@
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 16px;
   }
-  .seg {
-    display: flex;
-    gap: 4px;
-    flex-wrap: wrap;
-  }
-  .seg .sel {
-    background: var(--accent);
-    color: var(--accent-text);
-    border-color: transparent;
-  }
   @media (max-width: 900px) {
     .top {
       grid-template-columns: 1fr;

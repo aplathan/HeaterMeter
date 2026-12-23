@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { setValues } from '../../lib/api'
-  import { live, refreshConfig, refreshInfo } from '../../lib/live.svelte'
+  import { live, refreshInfo } from '../../lib/live.svelte'
   import { t } from '../../lib/i18n.svelte'
-  import { action, cfg, daemon, saveSettings } from '../../lib/settings.svelte'
-  import { num } from '../../lib/format'
+  import { action, cfg, daemon, followConfig, saveDevice, saveSettings } from '../../lib/settings.svelte'
+  import { convertTemp, num } from '../../lib/format'
   import SaveBar from '../../components/SaveBar.svelte'
 
   const LEDS: [number, string][] = [
@@ -80,8 +79,7 @@
     if (f.units !== base.units) {
       const sp = live.status?.set
       if (typeof sp === 'number' && sp > 0) {
-        const conv = f.units === 'C' ? ((sp - 32) * 5) / 9 : (sp * 9) / 5 + 32
-        out.sp = `${Math.round(conv)}${f.units}`
+        out.sp = `${Math.round(convertTemp(sp, f.units))}${f.units}`
       } else {
         out.sp = f.units
       }
@@ -95,13 +93,13 @@
     return out
   })
 
+  followConfig(() => Object.keys(changes).length > 0, reset)
+
   async function save() {
     await act.run(async () => {
-      const r = await setValues(changes)
-      await new Promise((res) => setTimeout(res, 600))
-      await Promise.all([refreshConfig(), refreshInfo()])
+      await saveDevice(changes)
+      await refreshInfo()
       reset()
-      if (!r.ok) throw new Error(r.log)
       return t('saved')
     })
   }
@@ -223,7 +221,7 @@
     </div>
     <div class="row end">
       {#if rampAct.msg}<span class:err={!rampAct.ok}>{rampAct.msg}</span>{/if}
-      <button class="primary" disabled={rampAct.busy} onclick={() => rampAct.run(async () => { await saveSettings(); await refreshInfo(); return t('saved') })}>{t('save')}</button>
+      <button class="primary" disabled={rampAct.busy} onclick={() => rampAct.run(async () => { await saveSettings('ramp'); await refreshInfo(); return t('saved') })}>{t('save')}</button>
     </div>
   </section>
 {/if}

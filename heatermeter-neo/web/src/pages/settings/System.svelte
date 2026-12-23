@@ -64,7 +64,7 @@
   </form>
   {#if pwAct.msg}<p class:err={!pwAct.ok}>{pwAct.msg}</p>{/if}
   {#if daemon.settings}
-    <label class="check gap"><input type="checkbox" bind:checked={daemon.settings.guest_read} onchange={() => saveSettings()} /> {t('guest_read')}</label>
+    <label class="check gap"><input type="checkbox" bind:checked={daemon.settings.guest_read} onchange={() => pwAct.run(() => saveSettings('guest_read'))} /> {t('guest_read')}</label>
   {/if}
 </section>
 
@@ -77,8 +77,8 @@
     </div>
     <code class="key">{s.api.key}</code>
     <div class="row gap">
-      <label class="check"><input type="checkbox" bind:checked={s.api.disabled} onchange={() => apiAct.run(saveSettings)} /> {t('api_disabled')}</label>
-      <label class="check"><input type="checkbox" bind:checked={s.api.allowcors} onchange={() => apiAct.run(saveSettings)} /> {t('allow_cors')}</label>
+      <label class="check"><input type="checkbox" bind:checked={s.api.disabled} onchange={() => apiAct.run(() => saveSettings('api'))} /> {t('api_disabled')}</label>
+      <label class="check"><input type="checkbox" bind:checked={s.api.allowcors} onchange={() => apiAct.run(() => saveSettings('api'))} /> {t('allow_cors')}</label>
       {#if apiAct.msg}<span class:err={!apiAct.ok}>{apiAct.msg}</span>{/if}
     </div>
   </section>
@@ -86,7 +86,7 @@
   <section class="card">
     <div class="card-head">
       <h2>{t('user_css')}</h2>
-      <button class="small" onclick={() => cssAct.run(async () => { await saveSettings(); return t('saved') })}>{t('save')}</button>
+      <button class="small" onclick={() => cssAct.run(async () => { await saveSettings('ui'); return t('saved') })}>{t('save')}</button>
     </div>
     <textarea bind:value={s.ui.user_css} placeholder=":root {'{'} --accent: #e11d48; {'}'}"></textarea>
     {#if cssAct.msg}<p>{cssAct.msg}</p>{/if}

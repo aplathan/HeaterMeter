@@ -89,16 +89,6 @@
   p {
     margin: 0 0 14px;
   }
-  .seg {
-    display: flex;
-    gap: 6px;
-    flex-wrap: wrap;
-  }
-  .seg .sel {
-    background: var(--accent);
-    color: var(--accent-text);
-    border-color: transparent;
-  }
   .src {
     display: flex;
     gap: 10px;

@@ -2,13 +2,20 @@
   import { post } from '../../lib/api'
   import { t } from '../../lib/i18n.svelte'
   import { action, daemon, saveSettings } from '../../lib/settings.svelte'
+  import SaveBar from '../../components/SaveBar.svelte'
 
   const act = action()
   const testAct = action()
 
+  const save = () =>
+    act.run(async () => {
+      await saveSettings('smtp', 'alarms')
+      return t('saved')
+    })
+
   async function test(channel: 'email' | 'sms' | 'push') {
     await testAct.run(async () => {
-      await saveSettings()
+      await saveSettings('smtp', 'alarms')
       const r = await post<{ message: string }>('/notify/test', { channel })
       return r.message
     })
@@ -96,10 +103,7 @@
     </div>
   </section>
 
-  <div class="savebar card">
-    <span class="status" class:err={!(testAct.msg ? testAct.ok : act.ok)}>{testAct.msg || act.msg}</span>
-    <button class="primary" disabled={act.busy} onclick={() => act.run(async () => { await saveSettings(); return t('saved') })}>{t('save')}</button>
-  </div>
+  <SaveBar busy={act.busy} msg={testAct.msg || act.msg} ok={testAct.msg ? testAct.ok : act.ok} onsave={save} />
 {:else}
   <div class="card muted">{daemon.error || '…'}</div>
 {/if}
@@ -111,21 +115,5 @@
   .hint {
     font-size: 0.8rem;
     margin: 8px 0 0;
-  }
-  .savebar {
-    position: sticky;
-    bottom: 12px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    padding: 10px 14px;
-  }
-  .status {
-    flex: 1;
-    color: var(--muted);
-    font-size: 0.88rem;
-  }
-  .status.err {
-    color: var(--danger);
   }
 </style>

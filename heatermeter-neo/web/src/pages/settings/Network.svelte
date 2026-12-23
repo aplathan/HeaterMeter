@@ -143,7 +143,7 @@
       <p class="muted hint">{t('boot_file_help')}</p>
       <div class="row end">
         {#if saveAct.msg}<span class:err={!saveAct.ok}>{saveAct.msg}</span>{/if}
-        <button class="primary" onclick={() => saveAct.run(async () => { await saveSettings(); return t('saved') })}>{t('save')}</button>
+        <button class="primary" onclick={() => saveAct.run(async () => { await saveSettings('wifi'); return t('saved') })}>{t('save')}</button>
       </div>
     </section>
   {/if}

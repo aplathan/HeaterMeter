@@ -25,12 +25,62 @@ pub const SESSION_TTL: i64 = 86400;
 
 pub fn router(app: AppRef) -> Router {
     Router::new()
-        .merge(legacy::routes())
-        .nest("/api/v2", api::routes())
+        .merge(legacy::routes(&app))
+        .nest("/api/v2", api::routes(&app))
         .route("/user.css", get(user_css))
         .fallback(get(static_files))
         .layer(axum::middleware::from_fn_with_state(app.clone(), captive_portal))
         .with_state(app)
+}
+
+// ------------------------------------------------------------------ access control
+//
+// Access rules are attached to groups of routes, so a new endpoint is either
+// in a protected group or visibly public.
+
+/// False when a browser sent the request from a page of another site.
+pub fn same_origin(headers: &HeaderMap) -> bool {
+    let get = |n| headers.get(n).and_then(|v: &HeaderValue| v.to_str().ok());
+    match get(header::ORIGIN) {
+        None => true,
+        Some(o) => {
+            let origin_host = o.split_once("://").map(|(_, h)| h).unwrap_or(o);
+            get(header::HOST).is_some_and(|h| h.eq_ignore_ascii_case(origin_host))
+        }
+    }
+}
+
+/// Route layer: viewing allowed for guests (if enabled), admins and API key holders.
+pub async fn require_read(
+    State(app): State<AppRef>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response<Body> {
+    let query_key = req.uri().query().and_then(|q| form_value(&parse_form(q.as_bytes()), "apikey"));
+    if can_read(&app, req.headers(), query_key.as_deref()) { next.run(req).await } else { unauthorized() }
+}
+
+/// Route layer: admin session required, and changes only from our own pages.
+pub async fn require_admin(
+    State(app): State<AppRef>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response<Body> {
+    if !is_admin(&app, req.headers()) {
+        return unauthorized();
+    }
+    if !req.method().is_safe() && !same_origin(req.headers()) {
+        return error(StatusCode::FORBIDDEN, "cross-site request refused");
+    }
+    next.run(req).await
+}
+
+pub fn error(status: StatusCode, msg: impl Into<String>) -> Response<Body> {
+    (status, axum::Json(serde_json::json!({ "error": msg.into() }))).into_response()
+}
+
+fn unauthorized() -> Response<Body> {
+    error(StatusCode::UNAUTHORIZED, "login required")
 }
 
 /// Clients on the access point network: keep the AP alive while they use it,
@@ -84,6 +134,10 @@ pub fn parse_form(data: &[u8]) -> Vec<(String, String)> {
     url::form_urlencoded::parse(data).into_owned().collect()
 }
 
+pub fn form_value(form: &[(String, String)], key: &str) -> Option<String> {
+    form.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+}
+
 fn cookie_token(headers: &HeaderMap) -> Option<String> {
     headers.get_all(header::COOKIE).iter().filter_map(|v| v.to_str().ok()).find_map(|c| {
         c.split(';').map(str::trim).find_map(|kv| kv.strip_prefix(&format!("{SESSION_COOKIE}=")).map(str::to_string))
@@ -116,8 +170,8 @@ pub fn apikey_ok(app: &AppRef, headers: &HeaderMap, form_key: Option<&str>) -> b
     [form_key, bearer].into_iter().flatten().any(|k| k.eq_ignore_ascii_case(&key))
 }
 
-pub fn can_read(app: &AppRef, headers: &HeaderMap) -> bool {
-    app.config().auth.guest_read() || is_admin(app, headers) || apikey_ok(app, headers, None)
+fn can_read(app: &AppRef, headers: &HeaderMap, query_key: Option<&str>) -> bool {
+    app.config().auth.guest_read() || is_admin(app, headers) || apikey_ok(app, headers, query_key)
 }
 
 pub fn hash_password(pw: &str) -> Result<String, String> {
@@ -150,24 +204,19 @@ pub fn logout(app: &AppRef, headers: &HeaderMap) -> String {
 
 /// Server-sent event stream. Each event is written as its own HTTP chunk,
 /// which the HeaterMeterClient (MeterMonitor/SMUSHI) parser requires.
-pub fn event_stream(app: &AppRef, status_only: bool, cors: bool) -> Response<Body> {
+pub fn event_stream(app: &AppRef, cors: bool) -> Response<Body> {
     let mut rx = app.device.subscribe();
     let initial = app.device.status_json();
     let stream = async_stream(move |tx| async move {
-        if !status_only {
-            let _ = tx.send(Bytes::from_static(b"retry: 1000\n\n")).await;
-        }
+        let _ = tx.send(Bytes::from_static(b"retry: 1000\n\n")).await;
         // Send the current status right away so clients render immediately
         if initial != "{}" {
-            let _ = tx.send(frame("hmstatus", &initial, status_only)).await;
+            let _ = tx.send(frame("hmstatus", &initial)).await;
         }
         loop {
             match tokio::time::timeout(Duration::from_secs(5), rx.recv()).await {
                 Ok(Ok(ev)) => {
-                    if status_only && ev.name != "hmstatus" {
-                        continue;
-                    }
-                    if tx.send(frame(ev.name, &ev.data, status_only)).await.is_err() {
+                    if tx.send(frame(ev.name, &ev.data)).await.is_err() {
                         break;
                     }
                 }
@@ -189,8 +238,8 @@ pub fn event_stream(app: &AppRef, status_only: bool, cors: bool) -> Response<Bod
     with_cors(r, cors)
 }
 
-fn frame(name: &str, data: &str, raw: bool) -> Bytes {
-    if raw { Bytes::from(format!("{data}\n")) } else { Bytes::from(format!("event: {name}\ndata: {data}\n\n")) }
+fn frame(name: &str, data: &str) -> Bytes {
+    Bytes::from(format!("event: {name}\ndata: {data}\n\n"))
 }
 
 /// Minimal channel-backed stream helper.

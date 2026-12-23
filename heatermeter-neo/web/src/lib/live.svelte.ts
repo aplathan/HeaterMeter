@@ -66,9 +66,23 @@ function connect() {
   })
 }
 
+/** One key from every configuration message HeaterMeter sends. */
+const CONFIG_KEYS = ['ucid', 'pidp', 'sceil', 'pn3', 'pt0', 'pt1', 'pt2', 'pt3', 'po3', 'ld', 'le2', 'palh3']
+
+/**
+ * True when the whole HeaterMeter configuration is known. Forms must not be
+ * shown before that: missing values would be written back as zeros.
+ */
+export const configReady = () => CONFIG_KEYS.every((k) => k in live.config)
+
+let configRetry: ReturnType<typeof setTimeout> | undefined
+
 export async function refreshConfig() {
+  clearTimeout(configRetry)
   try {
     live.config = await get<DeviceConfig>('/config')
+    // still handshaking (e.g. after a reboot): look again soon
+    if (!configReady()) configRetry = setTimeout(refreshConfig, 1000)
   } catch {
     /* ignore */
   }

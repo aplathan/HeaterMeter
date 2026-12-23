@@ -125,7 +125,7 @@ impl Peaks {
         let mut setpoint = sp;
         if units == "C" || units == "R" {
             self.units_scale = 5.0 / 9.0;
-            setpoint = setpoint * 9.0 / 5.0 + 32.0;
+            setpoint = hm_protocol::c_to_f(setpoint);
         } else {
             self.units_scale = 1.0;
         }

@@ -8,59 +8,91 @@ use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
+/// Command line overrides. They apply to this run only and are never saved.
+#[derive(Debug, Clone, Default)]
+pub struct Overrides {
+    pub simulate: bool,
+    pub sim_speed: Option<f64>,
+    pub listen: Option<String>,
+    pub data_dir: Option<PathBuf>,
+}
+
+impl Overrides {
+    pub fn apply(&self, mut cfg: Config) -> Config {
+        if self.simulate {
+            cfg.daemon.serial_device = "sim".into();
+            cfg.firmware.enabled = false;
+            cfg.wifi.enabled = false;
+        }
+        if let Some(s) = self.sim_speed {
+            cfg.daemon.sim_speed = s;
+        }
+        if let Some(l) = &self.listen {
+            cfg.daemon.listen = l.clone();
+        }
+        if let Some(d) = &self.data_dir {
+            cfg.daemon.data_dir = d.clone();
+        }
+        cfg
+    }
+}
+
 pub struct App {
+    /// Contents of the configuration file
     config: RwLock<Config>,
+    overrides: Overrides,
     pub config_path: PathBuf,
     pub device: Arc<Device>,
     pub storage: Storage,
-    pub http: reqwest::Client,
     pub started: Instant,
     /// Held while the AVR is being flashed
     pub flash_lock: tokio::sync::Mutex<()>,
     pub uuid: String,
     pub wifi: crate::wifi::WifiState,
-    /// Temperature units requested by the boot config, applied once HeaterMeter is configured
-    pending_units: std::sync::Mutex<Option<char>>,
 }
 
 pub type AppRef = Arc<App>;
 
 impl App {
-    pub fn new(config: Config, config_path: PathBuf, device: Arc<Device>, storage: Storage, uuid: String) -> App {
-        // rustls needs a process-wide crypto provider (ring) before any TLS client is built
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(20))
-            .user_agent(concat!("linkmeterd/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .unwrap_or_default();
+    pub fn new(
+        config: Config,
+        overrides: Overrides,
+        config_path: PathBuf,
+        device: Arc<Device>,
+        storage: Storage,
+        uuid: String,
+    ) -> App {
         App {
             config: RwLock::new(config),
+            overrides,
             config_path,
             device,
             storage,
-            http,
             started: Instant::now(),
             flash_lock: tokio::sync::Mutex::new(()),
             uuid,
             wifi: Default::default(),
-            pending_units: Default::default(),
         }
     }
 
-    pub fn set_pending_units(&self, u: Option<char>) {
-        *self.pending_units.lock().unwrap_or_else(|e| e.into_inner()) = u;
+    /// Client for notifications and downloads. Created when needed: it cannot be
+    /// built without CA certificates, which must not stop temperature control.
+    pub fn http(&self) -> Result<reqwest::Client, String> {
+        // rustls needs a process-wide crypto provider (ring) before any TLS client is built
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .user_agent(concat!("linkmeterd/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|e| format!("HTTPS client: {e:?}"))
     }
 
-    pub fn take_pending_units(&self) -> Option<char> {
-        self.pending_units.lock().unwrap_or_else(|e| e.into_inner()).take()
-    }
-
+    /// The configuration in effect: the file plus command line overrides.
     pub fn config(&self) -> Config {
-        self.config.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.overrides.apply(self.config.read().unwrap_or_else(|e| e.into_inner()).clone())
     }
 
-    /// Modify, persist and propagate the configuration.
+    /// Modify, persist and propagate the configuration file.
     pub fn update_config<R>(&self, f: impl FnOnce(&mut Config) -> R) -> std::io::Result<R> {
         let (r, cfg) = {
             let mut g = self.config.write().unwrap_or_else(|e| e.into_inner());

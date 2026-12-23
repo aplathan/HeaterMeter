@@ -15,7 +15,7 @@ pub mod status;
 use hm_protocol::{
     Command, NUM_PROBES, Segment, StatusUpdate, parse_alarm_field, parse_num, parse_rf_update, validate,
 };
-use num::{fmt_num, json_num};
+use num::fmt_num;
 use plugins::{Dph, NetInfo, Ramp, RampParams, UnkProbe};
 use serde::Serialize;
 use status::{StatusState, Throttle, lit};
@@ -127,7 +127,18 @@ pub struct Ctx<'a> {
     pub status: &'a mut StatusState,
     pub config: &'a ConfigMap,
     pub settings: &'a Settings,
-    pub throttle: &'a mut Throttle,
+}
+
+/// Borrow the parts of [`Core`] a plugin may use, leaving the plugin fields free.
+macro_rules! plugin_ctx {
+    ($core:ident, $effects:expr) => {
+        Ctx {
+            effects: $effects,
+            status: &mut $core.status,
+            config: $core.config.as_ref().unwrap_or(&EMPTY),
+            settings: &$core.settings,
+        }
+    };
 }
 
 impl Ctx<'_> {
@@ -206,8 +217,6 @@ pub struct Core {
     pub dph: Dph,
     pub unkprobe: UnkProbe,
     pub netinfo: NetInfo,
-    /// Raw `$HMSU` line of the last status update (for diagnostics)
-    pub last_status_line: Option<String>,
     pub checksum_errors: u64,
 }
 
@@ -230,7 +239,6 @@ impl Core {
             dph: Dph::default(),
             unkprobe: UnkProbe::default(),
             netinfo: NetInfo::default(),
-            last_status_line: None,
             checksum_errors: 0,
         }
     }
@@ -444,13 +452,7 @@ impl Core {
             "HMHI" => {
                 let n = |i: usize| f.get(i).and_then(|v| v.trim().parse::<u8>().ok());
                 if let (Some(opaque), Some(topic), Some(btn)) = (n(0), n(1), n(2)) {
-                    let mut ctx = Ctx {
-                        effects: fx,
-                        status: &mut self.status,
-                        config: self.config.as_ref().unwrap_or(&EMPTY),
-                        settings: &self.settings,
-                        throttle: &mut self.throttle,
-                    };
+                    let mut ctx = plugin_ctx!(self, fx);
                     self.netinfo.on_interactive(topic, opaque, btn, &mut ctx);
                 }
             }
@@ -482,13 +484,7 @@ impl Core {
             && self.remaining.is_none()
             && self.config.is_some()
         {
-            let mut ctx = Ctx {
-                effects: fx,
-                status: &mut self.status,
-                config: self.config.as_ref().unwrap_or(&EMPTY),
-                settings: &self.settings,
-                throttle: &mut self.throttle,
-            };
+            let mut ctx = plugin_ctx!(self, fx);
             self.unkprobe.on_status(st);
             self.peaks.on_status(now, st, f, &mut ctx);
             self.dph.on_status(now, st, &mut ctx);
@@ -526,7 +522,6 @@ impl Core {
             fields[0] = sp;
         }
         self.status.apply(now, &fields);
-        self.last_status_line = Some(line.to_string());
         fx.push(Effect::Broadcast { name: "hmstatus", data: self.status.to_json() });
     }
 
@@ -620,11 +615,7 @@ impl Core {
 
     /// `$LMTT`: LCD toast.
     pub fn toast(&self, line1: &str, line2: &str) -> Vec<Effect> {
-        let clean = |s: &str| s.replace([',', '\n', '\r'], " ");
-        let mut l1 = clean(line1);
-        let mut l2 = clean(line2);
-        l1.truncate(16);
-        l2.truncate(16);
+        let (l1, l2) = (hm_protocol::lcd_text(line1), hm_protocol::lcd_text(line2));
         vec![Effect::Serial(Command::set("tt", format!("{l1},{l2}")))]
     }
 
@@ -635,9 +626,6 @@ impl Core {
         }
         self.netinfo.ip = ip.clone();
         let ip = ip.unwrap_or_default();
-        if let Some(cfg) = self.config.as_mut() {
-            cfg.insert("ip".into(), CfgVal::Str(ip.clone()));
-        }
         self.toast("Network Address", &ip)
     }
 
@@ -657,13 +645,7 @@ impl Core {
     pub fn with_ctx<R>(&mut self, f: impl FnOnce(&mut PluginRefs, &mut Ctx) -> R) -> (R, Vec<Effect>) {
         let mut fx = Vec::new();
         let mut refs = PluginRefs { unkprobe: &mut self.unkprobe, ramp: &mut self.ramp };
-        let mut ctx = Ctx {
-            effects: &mut fx,
-            status: &mut self.status,
-            config: self.config.as_ref().unwrap_or(&EMPTY),
-            settings: &self.settings,
-            throttle: &mut self.throttle,
-        };
+        let mut ctx = plugin_ctx!(self, &mut fx);
         let r = f(&mut refs, &mut ctx);
         (r, fx)
     }
@@ -697,6 +679,9 @@ impl Core {
                 let kind = if i % 2 == 0 { "l" } else { "h" };
                 r.insert(format!("pal{kind}{}", i / 2), CfgVal::Num(v));
             }
+        }
+        if let Some(ip) = &self.netinfo.ip {
+            r.insert("ip".into(), CfgVal::Str(ip.clone()));
         }
         r.insert("cerr".into(), CfgVal::Num(self.checksum_errors as f64));
         r
@@ -737,25 +722,6 @@ impl Core {
             })
             .collect();
         format!("[{}]", items.join(","))
-    }
-
-    /// `$LMGT,k,def,...`
-    pub fn get(&self, pairs: &[(&str, &str)]) -> Vec<String> {
-        let cm = self.config_map();
-        pairs.iter().map(|(k, d)| cm.get(*k).map(|v| v.as_str()).unwrap_or_else(|| d.to_string())).collect()
-    }
-
-    /// Alarm thresholds as `[[lo, hi]; 4]` (None if not a number).
-    pub fn alarm_thresholds(&self) -> [[Option<f64>; 2]; NUM_PROBES] {
-        let mut r = [[None; 2]; NUM_PROBES];
-        for (i, a) in self.alarms.iter().enumerate() {
-            r[i / 2][i % 2] = parse_num(&a.threshold);
-        }
-        r
-    }
-
-    pub fn json_num(v: Option<f64>) -> String {
-        json_num(v)
     }
 }
 

@@ -337,3 +337,68 @@ fn netinfo_wifi_ap_toggle() {
     let fx = feed(&mut c, "HMHI,3,0,8", 2003);
     assert!(fx.iter().any(|e| matches!(e, Effect::WifiAp { start: false })));
 }
+
+#[test]
+fn lcd_text_survives_non_ascii() {
+    let c = configured_core();
+    assert_eq!(
+        serial(&c.toast("AP HeaterMeter Ähtäri", "Mökki, sauna")),
+        vec!["/set?tt=AP HeaterMeter A,Mokki  sauna"]
+    );
+}
+
+#[test]
+fn ip_is_kept_over_reboot() {
+    let mut c = configured_core();
+    c.set_ip(Some("10.0.0.5".into()));
+    c.reboot();
+    for l in CONFIG_DUMP {
+        feed(&mut c, l, 3000);
+    }
+    assert_eq!(c.config_map().get("ip").map(|v| v.as_str()).as_deref(), Some("10.0.0.5"));
+}
+
+#[test]
+fn ramp_averages_connected_probes_only() {
+    let ramp = RampParams { enabled: true, watch: vec![1, 2], trigger: 150.0, target: 200.0, start_setpoint: None };
+    let mut c = Core::new(Settings::default(), ramp);
+    for l in CONFIG_DUMP {
+        feed(&mut c, l, 1000);
+    }
+    let fx = feed(&mut c, "HMSU,250,250,190,U,U,40,35,0,40,0", 2001);
+    assert!(fx.iter().any(|e| matches!(e, Effect::RampStarted { .. })));
+}
+
+/// Compare the throttle with a direct transliteration of the Lua original.
+#[test]
+fn throttle_matches_lua() {
+    let (mut last, mut spare, mut skipped) = (String::new(), 2, 99);
+    let mut t = Throttle::default();
+    let mut x = 12345u32;
+    for i in 0..5000 {
+        x = x.wrapping_mul(1103515245).wrapping_add(12345);
+        let line = format!("L{}", (x >> 16) % 3);
+        let mut skip = false;
+        if line == last {
+            if skipped >= 2 && spare < 1 {
+                spare += 1;
+            }
+            if skipped < 4 {
+                skipped += 1;
+                skip = true;
+            }
+        } else if skipped == 0 {
+            if spare == 0 {
+                skipped += 1;
+                skip = true;
+            } else {
+                spare -= 1;
+            }
+        }
+        if !skip {
+            last = line.clone();
+            skipped = 0;
+        }
+        assert_eq!(t.should_skip(&line), skip, "step {i}");
+    }
+}

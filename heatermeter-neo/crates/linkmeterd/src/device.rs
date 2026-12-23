@@ -1,6 +1,7 @@
 //! Serial bridge to HeaterMeter: owns the [`Core`], the serial port (or the
 //! built-in simulator) and turns core [`Effect`]s into real actions.
 
+use crate::app::now;
 use crate::storage::Storage;
 use hm_protocol::Command;
 use lm_core::{AlarmEvent, Core, Effect, LogLevel, Settings, plugins::RampParams};
@@ -57,10 +58,6 @@ pub struct Device {
 pub struct DeviceTasks {
     cmd_rx: mpsc::UnboundedReceiver<Command>,
     control_rx: mpsc::Receiver<Control>,
-}
-
-fn now() -> i64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 impl Device {
@@ -343,6 +340,7 @@ pub async fn run(dev: Arc<Device>, mut tasks: DeviceTasks, opts: SerialOptions, 
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         let mut buf = Vec::with_capacity(256);
         let mut last_write = tokio::time::Instant::now() - Duration::from_secs(1);
+        let mut pause_ack = None;
         let outcome = loop {
             tokio::select! {
                 r = reader.read_until(b'\n', &mut buf) => {
@@ -392,7 +390,7 @@ pub async fn run(dev: Arc<Device>, mut tasks: DeviceTasks, opts: SerialOptions, 
                 Some(c) = tasks.control_rx.recv() => {
                     match c {
                         Control::Pause(ack) => {
-                            let _ = ack.send(());
+                            pause_ack = Some(ack);
                             break "paused".to_string();
                         }
                         Control::Resume => {}
@@ -403,6 +401,10 @@ pub async fn run(dev: Arc<Device>, mut tasks: DeviceTasks, opts: SerialOptions, 
         dev.connected.store(false, Ordering::Relaxed);
         drop(reader);
         drop(writer);
+        // only now is the port really free for others
+        if let Some(ack) = pause_ack {
+            let _ = ack.send(());
+        }
         let _ = dev.storage.flush();
         match outcome.as_str() {
             "paused" => {

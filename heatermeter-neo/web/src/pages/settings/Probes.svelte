@@ -1,8 +1,7 @@
 <script lang="ts">
-  import { setValues } from '../../lib/api'
-  import { live, refreshConfig } from '../../lib/live.svelte'
+  import { live } from '../../lib/live.svelte'
   import { t } from '../../lib/i18n.svelte'
-  import { action, cfg } from '../../lib/settings.svelte'
+  import { action, cfg, followConfig, saveDevice } from '../../lib/settings.svelte'
   import SaveBar from '../../components/SaveBar.svelte'
 
   // Steinhart-Hart presets from the original LinkMeter conf.htm
@@ -83,13 +82,12 @@
     if (!p.r || p.r === '0') p.r = '10000'
   }
 
+  followConfig(() => Object.keys(changes).length > 0, reset)
+
   async function save() {
     await act.run(async () => {
-      const r = await setValues(changes)
-      await new Promise((res) => setTimeout(res, 600))
-      await refreshConfig()
+      await saveDevice(changes)
       reset()
-      if (!r.ok) throw new Error(r.log)
       return t('saved')
     })
   }

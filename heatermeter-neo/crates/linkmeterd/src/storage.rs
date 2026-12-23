@@ -81,6 +81,8 @@ struct Inner {
     conn: Connection,
     current: Option<i64>,
     current_last: i64,
+    /// The current session was resumed by the user: accept the next sample whatever the gap
+    resumed: bool,
     pending: Vec<Sample>,
     gap_secs: i64,
     config_snapshot: Option<String>,
@@ -136,6 +138,7 @@ impl Storage {
                 conn,
                 current: latest.map(|l| l.0),
                 current_last: latest.map(|l| l.1).unwrap_or(0),
+                resumed: false,
                 pending: Vec::new(),
                 gap_secs: i64::from(gap_hours.max(1)) * 3600,
                 config_snapshot: None,
@@ -159,8 +162,10 @@ impl Storage {
         let gap = g.gap_secs;
         let new_session = match g.current {
             None => true,
+            Some(_) if g.resumed => false,
             Some(_) => s.time - g.current_last > gap || s.time < g.current_last - 60,
         };
+        g.resumed = false;
         if new_session {
             if let Err(e) = flush_locked(&mut g) {
                 tracing::error!("flush failed: {e}");
@@ -205,6 +210,7 @@ impl Storage {
             Some(last) => {
                 g.current = Some(id);
                 g.current_last = last;
+                g.resumed = true;
                 Ok(true)
             }
             None => Ok(false),
@@ -415,6 +421,24 @@ mod tests {
         assert!(s.rename(list[1].id, "Brisket").unwrap());
         assert!(s.delete(list[0].id).unwrap());
         assert_eq!(s.sessions().unwrap()[0].name, "Brisket");
+    }
+
+    #[test]
+    fn continue_old_session() {
+        let s = Storage::open_in_memory().unwrap();
+        s.add(sample(1000, 200.0));
+        s.add(sample(1000 + 7 * 3600, 100.0)); // a second cook
+        let old = s.sessions().unwrap()[1].id;
+        assert!(s.continue_session(old).unwrap());
+        s.add(sample(1000 + 48 * 3600, 150.0));
+        s.add(sample(1001 + 48 * 3600, 151.0));
+        let list = s.sessions().unwrap();
+        assert_eq!(list.len(), 2, "resuming started a new session");
+        assert!(list[1].current);
+        assert_eq!(list[1].samples, 3);
+        // the gap rule applies again afterwards
+        s.add(sample(1000 + 96 * 3600, 150.0));
+        assert_eq!(s.sessions().unwrap().len(), 3);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { route, link } from '../lib/router.svelte'
-  import { live } from '../lib/live.svelte'
+  import { configReady, live } from '../lib/live.svelte'
   import { t, type Key } from '../lib/i18n.svelte'
   import { loadSettings } from '../lib/settings.svelte'
   import Probes from './settings/Probes.svelte'
@@ -43,6 +43,8 @@
         <h2>{t('login_required')}</h2>
         <div><button class="primary" onclick={() => (live.loginOpen = true)}>{t('login')}</button></div>
       </div>
+    {:else if ['probes', 'control', 'alarms'].includes(tab) && !configReady()}
+      <div class="card muted">{t('waiting_config')}</div>
     {:else if tab === 'probes'}
       <Probes />
     {:else if tab === 'control'}

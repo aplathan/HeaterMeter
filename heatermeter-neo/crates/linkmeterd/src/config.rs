@@ -337,13 +337,30 @@ impl Config {
             std::fs::create_dir_all(dir)?;
         }
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, s)?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create(true).truncate(true);
         #[cfg(unix)]
         {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600); // holds passwords
+        }
+        {
+            use std::io::Write;
+            let mut f = opts.open(&tmp)?;
+            f.write_all(s.as_bytes())?;
+            f.sync_all()?; // the power may be cut at any time
         }
         std::fs::rename(tmp, path)
+    }
+
+    /// Back to defaults, keeping what describes the installation itself.
+    pub fn factory_reset(&mut self) {
+        let old = std::mem::take(self);
+        self.daemon = DaemonConfig { lidtrack_enabled: false, ..old.daemon };
+        self.firmware = old.firmware;
+        self.wifi.enabled = old.wifi.enabled;
+        self.wifi.interface = old.wifi.interface;
+        self.api.key = crate::app::random_hex(16);
     }
 
     pub fn action(&self, probe: usize, kind: char) -> AlarmAction {

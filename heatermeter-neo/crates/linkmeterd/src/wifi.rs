@@ -7,6 +7,7 @@
 //! switching to a client network rolls back to the AP if joining fails.
 
 use crate::app::AppRef;
+use crate::cmd;
 use crate::config::WifiConfig;
 use serde::Serialize;
 use std::net::IpAddr;
@@ -33,7 +34,7 @@ pub struct WifiStatus {
 }
 
 pub const HOTSPOT_CON: &str = "heatermeter-ap";
-pub const AP_ADDR: &str = "192.168.201.1";
+pub use lm_core::plugins::AP_ADDR;
 const PROFILE_PREFIX: &str = "hm-wifi-";
 /// Leave the access point alone while someone used it within this time
 const AP_IDLE: Duration = Duration::from_secs(5 * 60);
@@ -43,7 +44,6 @@ struct Inner {
     ap_active: bool,
     /// AP was started by the user (LCD/UI), not as a fallback
     ap_manual: bool,
-    ap_since: Option<Instant>,
     last_client: Option<Instant>,
     last_scan: Vec<Network>,
     /// Next time to try leaving a fallback AP for a saved network
@@ -55,7 +55,8 @@ struct Inner {
 #[derive(Debug, Default)]
 pub struct WifiState {
     inner: Mutex<Inner>,
-    /// Serialises nmcli state changes
+    /// Held for a whole mode change (start, stop, join), so the background
+    /// task cannot start the access point while the user is joining a network
     op: tokio::sync::Mutex<()>,
 }
 
@@ -81,24 +82,12 @@ impl WifiState {
 
 /// Is `ip` an address handed out on the access point network?
 pub fn is_ap_client(ip: IpAddr) -> bool {
-    matches!(ip, IpAddr::V4(v4) if v4.octets()[..3] == [192, 168, 201])
+    let IpAddr::V4(v4) = ip else { return false };
+    AP_ADDR.parse::<std::net::Ipv4Addr>().is_ok_and(|ap| ap.octets()[..3] == v4.octets()[..3])
 }
 
 async fn nmcli(args: &[&str]) -> Result<String, String> {
-    run("nmcli", args, 45).await
-}
-
-async fn run(cmd: &str, args: &[&str], timeout: u64) -> Result<String, String> {
-    let fut = tokio::process::Command::new(cmd).args(args).kill_on_drop(true).output();
-    let out = tokio::time::timeout(Duration::from_secs(timeout), fut)
-        .await
-        .map_err(|_| format!("{cmd} timed out"))?
-        .map_err(|e| format!("{cmd}: {e}"))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
-    }
+    cmd::run("nmcli", args, 45).await
 }
 
 /// Split an `nmcli -t` line on unescaped `:`.
@@ -266,8 +255,7 @@ fn online() -> bool {
     if_addrs::get_if_addrs()
         .map(|a| {
             a.iter().any(|i| {
-                !i.is_loopback()
-                    && matches!(i.ip(), IpAddr::V4(v4) if v4.octets()[..3] != [192, 168, 201] && !v4.is_link_local())
+                !i.is_loopback() && !is_ap_client(i.ip()) && matches!(i.ip(), IpAddr::V4(v4) if !v4.is_link_local())
             })
         })
         .unwrap_or(false)
@@ -275,7 +263,7 @@ fn online() -> bool {
 
 /// Number of stations associated with the access point (needs `iw`).
 async fn ap_station_count(cfg: &WifiConfig) -> usize {
-    run("iw", &["dev", &cfg.interface, "station", "dump"], 10)
+    cmd::run("iw", &["dev", &cfg.interface, "station", "dump"], 10)
         .await
         .map(|t| t.lines().filter(|l| l.starts_with("Station ")).count())
         .unwrap_or(0)
@@ -292,6 +280,8 @@ fn set_lcd_state(app: &AppRef, ap: bool, cfg: &WifiConfig) {
 }
 
 async fn ap_up(cfg: &WifiConfig) -> Result<(), String> {
+    validate(&cfg.ap_ssid, &cfg.ap_password).map_err(|e| format!("access point settings: {e}"))?;
+    let address = format!("{AP_ADDR}/24");
     let _ = nmcli(&["connection", "delete", HOTSPOT_CON]).await;
     let mut args = vec![
         "connection",
@@ -313,7 +303,7 @@ async fn ap_up(cfg: &WifiConfig) -> Result<(), String> {
         "ipv4.method",
         "shared",
         "ipv4.addresses",
-        "192.168.201.1/24",
+        address.as_str(),
         "ipv6.method",
         "disabled",
     ];
@@ -326,8 +316,12 @@ async fn ap_up(cfg: &WifiConfig) -> Result<(), String> {
 
 /// Start the access point. `manual` = requested by the user.
 pub async fn start_ap(app: &AppRef, manual: bool) -> Result<String, String> {
-    let cfg = app.config().wifi;
     let _op = app.wifi.op.lock().await;
+    start_ap_locked(app, manual).await
+}
+
+async fn start_ap_locked(app: &AppRef, manual: bool) -> Result<String, String> {
+    let cfg = app.config().wifi;
     // Remember what was visible: scanning is not possible once the AP runs
     if let Ok(nets) = scan_live(&cfg).await
         && !nets.is_empty()
@@ -339,7 +333,6 @@ pub async fn start_ap(app: &AppRef, manual: bool) -> Result<String, String> {
         let mut st = app.wifi.lock();
         st.ap_active = true;
         st.ap_manual = manual;
-        st.ap_since = Some(Instant::now());
         st.last_client = None;
         if st.retry_backoff.is_zero() {
             st.retry_backoff = AP_IDLE;
@@ -354,40 +347,40 @@ pub async fn start_ap(app: &AppRef, manual: bool) -> Result<String, String> {
 
 /// Stop the access point; NetworkManager then autoconnects saved networks.
 pub async fn stop_ap(app: &AppRef) -> Result<String, String> {
-    let cfg = app.config().wifi;
     let _op = app.wifi.op.lock().await;
+    stop_ap_locked(app).await
+}
+
+async fn stop_ap_locked(app: &AppRef) -> Result<String, String> {
+    let cfg = app.config().wifi;
     let r = nmcli(&["connection", "down", HOTSPOT_CON]).await;
     {
         let mut st = app.wifi.lock();
         st.ap_active = false;
         st.ap_manual = false;
-        st.ap_since = None;
     }
     set_lcd_state(app, false, &cfg);
     tracing::info!("wifi access point stopped");
     r.map(|_| "access point stopped".into())
 }
 
-/// Join a network from the web UI. If the network cannot be joined the access
-/// point is restarted so the device stays reachable.
+/// Join a network from the web UI. If that fails and we came from the access
+/// point, it is restarted so the device stays reachable. (Otherwise
+/// NetworkManager returns to the previous network, or the background task
+/// notices that we are offline.)
 pub async fn connect(app: &AppRef, ssid: &str, password: &str) -> Result<String, String> {
+    let _op = app.wifi.op.lock().await;
     let cfg = app.config().wifi;
     let name = save_network(&cfg, ssid, password).await?;
     let was_ap = app.wifi.ap_active();
     if was_ap {
-        let _ = stop_ap(app).await;
+        let _ = stop_ap_locked(app).await;
         // give the radio a moment to switch out of AP mode
         tokio::time::sleep(Duration::from_secs(3)).await;
     }
-    let up = {
-        let _op = app.wifi.op.lock().await;
-        nmcli(&["connection", "up", &name]).await
-    };
-    match up {
+    match nmcli(&["connection", "up", &name]).await {
         Ok(_) => {
-            let mut st = app.wifi.lock();
-            st.retry_backoff = Duration::ZERO;
-            drop(st);
+            app.wifi.lock().retry_backoff = Duration::ZERO;
             app.device.with_core(|c| {
                 c.netinfo.wifi = Some(ssid.to_string());
                 ((), Vec::new())
@@ -395,8 +388,8 @@ pub async fn connect(app: &AppRef, ssid: &str, password: &str) -> Result<String,
             Ok(format!("connected to {ssid}"))
         }
         Err(e) => {
-            if was_ap || cfg.fallback_ap {
-                let _ = start_ap(app, false).await;
+            if was_ap {
+                let _ = start_ap_locked(app, false).await;
             }
             Err(format!("cannot join {ssid}: {e}"))
         }
@@ -421,6 +414,8 @@ pub async fn manager_task(app: AppRef) {
 }
 
 async fn manage_once(app: &AppRef, cfg: &WifiConfig, offline_checks: &mut u32) -> Result<(), String> {
+    // someone is changing the mode right now; look again on the next round
+    let Ok(_op) = app.wifi.op.try_lock() else { return Ok(()) };
     if !app.wifi.ap_active() {
         if online() {
             *offline_checks = 0;
@@ -430,7 +425,7 @@ async fn manage_once(app: &AppRef, cfg: &WifiConfig, offline_checks: &mut u32) -
         if *offline_checks >= 2 && cfg.fallback_ap {
             *offline_checks = 0;
             tracing::warn!("no network connection, starting access point");
-            start_ap(app, false).await?;
+            start_ap_locked(app, false).await?;
         }
         return Ok(());
     }
@@ -448,7 +443,7 @@ async fn manage_once(app: &AppRef, cfg: &WifiConfig, offline_checks: &mut u32) -
         return Ok(());
     }
     tracing::info!("trying saved wifi networks");
-    stop_ap(app).await?;
+    stop_ap_locked(app).await?;
     for _ in 0..9 {
         tokio::time::sleep(Duration::from_secs(5)).await;
         if online() {
@@ -462,7 +457,7 @@ async fn manage_once(app: &AppRef, cfg: &WifiConfig, offline_checks: &mut u32) -
         st.retry_backoff = (st.retry_backoff * 2).clamp(AP_IDLE, Duration::from_secs(30 * 60));
     }
     tracing::info!("saved networks not reachable, back to access point");
-    start_ap(app, false).await.map(|_| ())
+    start_ap_locked(app, false).await.map(|_| ())
 }
 
 #[cfg(test)]

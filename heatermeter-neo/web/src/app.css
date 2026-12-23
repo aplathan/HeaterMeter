@@ -312,6 +312,19 @@ label.check {
   grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
 }
 
+/* Row of mutually exclusive buttons */
+.seg {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.seg button.sel {
+  background: var(--accent);
+  color: var(--accent-text);
+  border-color: transparent;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;

@@ -83,7 +83,6 @@ export interface AlarmAction {
 }
 
 export interface Settings {
-  lidtrack_enabled: boolean
   guest_read: boolean
   api: { disabled: boolean; allowcors: boolean; key: string }
   ramp: RampParams

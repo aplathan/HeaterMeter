@@ -14,10 +14,22 @@ use tokio::sync::mpsc;
 /// Where the hex to flash comes from.
 #[derive(Debug, Clone)]
 pub enum Source {
-    /// Already on disk (uploaded or bundled)
+    /// Uploaded image, kept in memory until it is flashed
+    Data(Vec<u8>),
+    /// Bundled image on disk
     File(PathBuf),
     /// Download first
     Url(String),
+}
+
+impl Source {
+    /// An image received over the network, after a sanity check.
+    pub fn hex(data: Vec<u8>) -> Result<Source, String> {
+        if data.len() > 512 * 1024 || !looks_like_hex(&data) {
+            return Err("not an Intel HEX firmware image".into());
+        }
+        Ok(Source::Data(data))
+    }
 }
 
 pub type Out = mpsc::UnboundedSender<String>;
@@ -124,22 +136,35 @@ async fn read_fuses(cfg: &FirmwareConfig, out: &Out) -> Result<String, String> {
 
 const GOOD_FUSES: [&str; 6] = ["-U", "lfuse:w:0xff:m", "-U", "hfuse:w:0xd7:m", "-U", "efuse:w:0x05:m"];
 
-async fn download(app: &AppRef, url: &str, out: &Out) -> Result<PathBuf, String> {
+async fn download(app: &AppRef, url: &str, out: &Out) -> Result<Source, String> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err("only http(s) URLs are supported".into());
     }
     say(out, format!("Downloading {url}"));
-    let resp = app.http.get(url).send().await.map_err(|e| e.to_string())?;
+    let resp = app.http()?.get(url).send().await.map_err(|e| e.to_string())?;
     if !resp.status().is_success() {
         return Err(format!("download failed: {}", resp.status()));
     }
     let data = resp.bytes().await.map_err(|e| e.to_string())?;
-    if data.len() > 512 * 1024 || !looks_like_hex(&data) {
-        return Err("downloaded file is not an Intel HEX firmware image".into());
+    Source::hex(data.to_vec())
+}
+
+/// Path of the image to flash. Received images are written out only while the
+/// flash lock is held, so another request cannot swap the file.
+async fn image_path(app: &AppRef, source: Source, out: &Out) -> Result<PathBuf, String> {
+    let source = match source {
+        Source::Url(u) => download(app, &u, out).await?,
+        s => s,
+    };
+    match source {
+        Source::Data(d) => {
+            let path = app.config().daemon.data_dir.join("upload.hex");
+            std::fs::write(&path, d).map_err(|e| format!("{}: {e}", path.display()))?;
+            Ok(path)
+        }
+        Source::File(p) => Ok(p),
+        Source::Url(_) => Err("nothing to flash".into()),
     }
-    let path = std::env::temp_dir().join("lm-download.hex");
-    std::fs::write(&path, &data).map_err(|e| e.to_string())?;
-    Ok(path)
 }
 
 /// Full update procedure. Output lines are streamed to `out`.
@@ -153,20 +178,17 @@ pub async fn update(app: &AppRef, source: Source, out: Out) -> bool {
         say(&out, "Another firmware update is already running");
         return false;
     };
-    let hex = match source {
-        Source::Url(u) => match download(app, &u, &out).await {
-            Ok(p) => Some(p),
-            Err(e) => {
-                say(&out, e);
-                return false;
-            }
-        },
-        Source::File(p) => Some(p),
+    let hex = match image_path(app, source, &out).await {
+        Ok(p) => p,
+        Err(e) => {
+            say(&out, e);
+            return false;
+        }
     };
 
     say(&out, "Stopping LinkMeter serial connection");
     app.device.pause().await;
-    let ok = flash_paused(&cfg, hex.as_deref(), &out).await;
+    let ok = flash_paused(&cfg, Some(&hex), &out).await;
     say(&out, "Starting LinkMeter serial connection");
     app.device.resume().await;
     say(&out, if ok { "Update successful" } else { "Update failed" });

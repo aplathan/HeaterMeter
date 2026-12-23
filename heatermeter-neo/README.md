@@ -84,8 +84,10 @@ applied again when they change. Lines starting with `#` are comments.
   point. Press RIGHT until the *Network* page, press DOWN to the
   *Start Wifi AP* page, then press DOWN again.
 
-Configuration lives in `/etc/linkmeter/config.toml`. Most of it is edited
-from the web UI. History is stored in `/var/lib/linkmeter/history.db`.
+Configuration lives in `/etc/linkmeter/config.toml`, which the daemon creates
+on first start. Most of it is edited from the web UI. The hardware
+options are shown in `/usr/share/linkmeter/config.example.toml`. Command line options such as
+`--simulate` apply to that run only and are not saved. History is stored in `/var/lib/linkmeter/history.db`.
 
 ### Migrating from the OpenWrt LinkMeter
 
@@ -109,7 +111,7 @@ These endpoints behave like the LuCI originals:
 | `GET /luci/lm/hmstatus`, `/luci/lm/conf`, `/luci/lm/rfstatus` | Same JSON layout and number formatting |
 | `GET /luci/lm/hist?nancnt=&dl=&hdr=` | Same CSV and resolution rules. `rrd=` now takes a session id instead of a file path. |
 | `/luci/lm/api/{version,status/…,config/…,fw}` | API key handling, `api.disabled`, `api.allowcors` |
-| `/luci/admin/lm/set` | `rawset`, `sp` `%`/`OFF` conversion, `lm_apikey`, `lm_lidtrack_enabled`. Needs a login or the API key. |
+| `/luci/admin/lm/set`, `/luci/admin/lm/reboot` | `rawset`, `sp` `%`/`OFF` conversion, `lm_apikey`, `lm_lidtrack_enabled`. Needs the API key, or a login and `POST`: a plain link with only a login cookie is refused, because any web page could trigger it. |
 | `/luci/ssdp` + SSDP NOTIFY, mDNS `_http._tcp path=/luci/lm/` | Discovery |
 
 The new UI uses `/api/v2/*` (JSON). It is documented by
@@ -123,7 +125,9 @@ The new UI uses `/api/v2/*` (JSON). It is documented by
   `$var` substitution without shell `eval`. Notifications can be tested
   directly from the UI.
 * **Login:** a dedicated admin password (argon2) with session cookies.
-  Read-only guest access can be switched off.
+  Read-only guest access can be switched off; that covers the legacy
+  endpoints too, so MeterMonitor and SMUSHI (which cannot send an API key)
+  need guest access on. Other clients can add `?apikey=` to read requests.
 * **AVR flashing:** stock `avrdude -c linuxspi` (GPIO character device)
   replaces `hmdude`/`avrupdate`. The fuse handling, blank-chip programming
   and auto-recovery are ported.
@@ -139,10 +143,10 @@ The new UI uses `/api/v2/*` (JSON). It is documented by
 
 Verified so far:
 
-* `cargo test --workspace` (53 tests) passes on macOS and on aarch64 Linux
-  (Debian Bookworm). The tests cover the protocol, the core logic, storage and
-  the HTTP API, including a raw-socket HeaterMeterClient compatibility test,
-  all run against the simulator.
+* `cargo test --workspace` passes on macOS and on aarch64 Linux (Debian
+  Bookworm). The tests cover the protocol, the core logic, storage, access
+  control and the HTTP API, including a raw-socket HeaterMeterClient
+  compatibility test, all run against the simulator.
 * The arm64 `.deb` installs on a clean Debian Bookworm, and the daemon runs in
   simulator mode and serves the UI. Its dependencies are glibc only.
 * The web UI was checked at desktop and phone (390 px) widths, in light and
@@ -150,6 +154,7 @@ Verified so far:
 
 Not yet verified on a real Raspberry Pi with a HeaterMeter board:
 
+* building the pi-gen image
 * the serial port on `/dev/serial0`
 * avrdude `linuxspi` flashing
 * NetworkManager wifi control: access point, captive portal, joining a network

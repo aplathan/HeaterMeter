@@ -12,6 +12,11 @@ export function unitSymbol(u: unknown): string {
   return '°F'
 }
 
+/** Convert a temperature to the other unit. */
+export function convertTemp(v: number, to: string): number {
+  return to === 'C' ? ((v - 32) * 5) / 9 : (v * 9) / 5 + 32
+}
+
 export function fmtTime(ts: number): string {
   return new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 }

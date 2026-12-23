@@ -7,66 +7,71 @@ use crate::firmware;
 use crate::wifi;
 use axum::Json;
 use axum::extract::{Multipart, Path, Query};
-use axum::routing::{get, post};
+use axum::middleware::from_fn_with_state;
+use axum::routing::{get, patch, post};
 use lm_core::plugins::RampParams;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-pub fn routes() -> Router<AppRef> {
-    Router::new()
+pub fn routes(app: &AppRef) -> Router<AppRef> {
+    // These check access themselves: /info only describes the device and
+    // /set also accepts the API key in its body.
+    let open = Router::new()
         .route("/info", get(info))
+        .route("/set", post(set))
+        .route("/auth/login", post(login))
+        .route("/auth/logout", post(logout_h))
+        .route("/auth/password", post(password));
+
+    let read = Router::new()
         .route("/status", get(status))
         .route("/config", get(device_config))
         .route("/events", get(events))
-        .route("/set", post(set))
-        .route("/reboot", post(reboot))
-        .route("/toast", post(toast))
         .route("/sessions", get(sessions))
-        .route("/sessions/new", post(session_new))
-        .route("/sessions/{id}", axum::routing::patch(session_rename).delete(session_delete))
-        .route("/sessions/{id}/continue", post(session_continue))
         .route("/sessions/{id}/history", get(history))
         .route("/sessions/{id}/csv", get(csv))
-        .route("/settings", get(settings_get).put(settings_put))
+        .route("/diag/peaks", get(peaks))
+        .route_layer(from_fn_with_state(app.clone(), require_read));
+
+    let wifi = Router::new()
+        .route("/wifi/scan", get(wifi_scan))
+        .route("/wifi/connect", post(wifi_connect))
+        .route("/wifi/hotspot", post(wifi_hotspot).delete(wifi_hotspot_stop))
+        .route_layer(from_fn_with_state(app.clone(), require_wifi));
+
+    let admin = Router::new()
+        .route("/reboot", post(reboot))
+        .route("/toast", post(toast))
+        .route("/sessions/new", post(session_new))
+        .route("/sessions/{id}", patch(session_rename).delete(session_delete))
+        .route("/sessions/{id}/continue", post(session_continue))
+        .route("/settings", get(settings_get).patch(settings_patch))
         .route("/apikey/regenerate", post(apikey_regen))
         .route("/alarms/test", post(alarm_test))
         .route("/notify/test", post(notify_test))
         .route("/firmware", get(firmware_info).post(firmware_post))
         .route("/wifi/status", get(wifi_status))
-        .route("/wifi/scan", get(wifi_scan))
-        .route("/wifi/connect", post(wifi_connect))
-        .route("/wifi/hotspot", post(wifi_hotspot).delete(wifi_hotspot_stop))
-        .route("/auth/login", post(login))
-        .route("/auth/logout", post(logout_h))
-        .route("/auth/password", post(password))
         .route("/unkprobe/{op}", post(unkprobe))
-        .route("/diag/peaks", get(peaks))
+        .merge(wifi)
+        .route_layer(from_fn_with_state(app.clone(), require_admin));
+
+    open.merge(read).merge(admin)
 }
 
 type R = Response<Body>;
 
-fn err(status: StatusCode, msg: impl Into<String>) -> R {
-    (status, Json(json!({ "error": msg.into() }))).into_response()
-}
+use super::error as err;
 
-fn forbidden() -> R {
-    err(StatusCode::UNAUTHORIZED, "login required")
-}
-
-macro_rules! require_admin {
-    ($app:expr, $h:expr) => {
-        if !is_admin(&$app, &$h) {
-            return forbidden();
-        }
-    };
-}
-
-macro_rules! require_read {
-    ($app:expr, $h:expr) => {
-        if !can_read(&$app, &$h) {
-            return forbidden();
-        }
-    };
+async fn require_wifi(
+    State(app): State<AppRef>,
+    req: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Response<Body> {
+    if app.config().wifi.enabled {
+        next.run(req).await
+    } else {
+        err(StatusCode::SERVICE_UNAVAILABLE, "wifi management disabled")
+    }
 }
 
 // ------------------------------------------------------------------ status
@@ -106,19 +111,16 @@ async fn info(State(app): State<AppRef>, h: HeaderMap) -> R {
     .into_response()
 }
 
-async fn status(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_read!(app, h);
+async fn status(State(app): State<AppRef>) -> R {
     json_raw(app.device.status_json())
 }
 
-async fn device_config(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_read!(app, h);
+async fn device_config(State(app): State<AppRef>) -> R {
     json_raw(app.device.config_json())
 }
 
-async fn events(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_read!(app, h);
-    event_stream(&app, false, false)
+async fn events(State(app): State<AppRef>) -> R {
+    event_stream(&app, false)
 }
 
 // ------------------------------------------------------------------ set
@@ -178,9 +180,9 @@ fn take(vals: &mut Vec<(String, String)>, key: &str) -> Option<String> {
 }
 
 async fn set(State(app): State<AppRef>, h: HeaderMap, Json(body): Json<serde_json::Map<String, Value>>) -> R {
-    let admin = is_admin(&app, &h);
+    let admin = is_admin(&app, &h) && same_origin(&h);
     if !admin && !apikey_ok(&app, &h, body.get("apikey").and_then(Value::as_str)) {
-        return forbidden();
+        return err(StatusCode::UNAUTHORIZED, "login required");
     }
     let vals: Vec<(String, String)> = body
         .into_iter()
@@ -197,8 +199,7 @@ async fn set(State(app): State<AppRef>, h: HeaderMap, Json(body): Json<serde_jso
     (st, Json(json!({ "ok": ok, "log": msg }))).into_response()
 }
 
-async fn reboot(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_admin!(app, h);
+async fn reboot(State(app): State<AppRef>) -> R {
     app.device.reboot();
     Json(json!({ "ok": true })).into_response()
 }
@@ -210,16 +211,14 @@ struct ToastReq {
     line2: String,
 }
 
-async fn toast(State(app): State<AppRef>, h: HeaderMap, Json(t): Json<ToastReq>) -> R {
-    require_admin!(app, h);
+async fn toast(State(app): State<AppRef>, Json(t): Json<ToastReq>) -> R {
     app.device.toast(&t.line1, &t.line2);
     Json(json!({ "ok": true })).into_response()
 }
 
 // ------------------------------------------------------------------ sessions
 
-async fn sessions(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_read!(app, h);
+async fn sessions(State(app): State<AppRef>) -> R {
     match app.storage.sessions() {
         Ok(s) => Json(s).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -230,8 +229,7 @@ fn session_id(app: &AppRef, id: &str) -> Option<i64> {
     if id == "current" { app.storage.current_session() } else { id.parse().ok() }
 }
 
-async fn session_new(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_admin!(app, h);
+async fn session_new(State(app): State<AppRef>) -> R {
     match app.storage.new_session() {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -243,13 +241,7 @@ struct RenameReq {
     name: String,
 }
 
-async fn session_rename(
-    State(app): State<AppRef>,
-    h: HeaderMap,
-    Path(id): Path<String>,
-    Json(r): Json<RenameReq>,
-) -> R {
-    require_admin!(app, h);
+async fn session_rename(State(app): State<AppRef>, Path(id): Path<String>, Json(r): Json<RenameReq>) -> R {
     let Some(id) = session_id(&app, &id) else { return err(StatusCode::NOT_FOUND, "no such session") };
     let name: String = r.name.trim().chars().take(80).collect();
     match app.storage.rename(id, &name) {
@@ -259,8 +251,7 @@ async fn session_rename(
     }
 }
 
-async fn session_delete(State(app): State<AppRef>, h: HeaderMap, Path(id): Path<String>) -> R {
-    require_admin!(app, h);
+async fn session_delete(State(app): State<AppRef>, Path(id): Path<String>) -> R {
     let Some(id) = session_id(&app, &id) else { return err(StatusCode::NOT_FOUND, "no such session") };
     match app.storage.delete(id) {
         Ok(true) => Json(json!({ "ok": true })).into_response(),
@@ -269,8 +260,7 @@ async fn session_delete(State(app): State<AppRef>, h: HeaderMap, Path(id): Path<
     }
 }
 
-async fn session_continue(State(app): State<AppRef>, h: HeaderMap, Path(id): Path<String>) -> R {
-    require_admin!(app, h);
+async fn session_continue(State(app): State<AppRef>, Path(id): Path<String>) -> R {
     let Some(id) = session_id(&app, &id) else { return err(StatusCode::NOT_FOUND, "no such session") };
     match app.storage.continue_session(id) {
         Ok(true) => Json(json!({ "ok": true })).into_response(),
@@ -288,8 +278,7 @@ struct HistQuery {
     points: Option<i64>,
 }
 
-async fn history(State(app): State<AppRef>, h: HeaderMap, Path(id): Path<String>, Query(q): Query<HistQuery>) -> R {
-    require_read!(app, h);
+async fn history(State(app): State<AppRef>, Path(id): Path<String>, Query(q): Query<HistQuery>) -> R {
     let Some(id) = session_id(&app, &id) else { return Json(json!({ "step": 1, "time": [] })).into_response() };
     let range = match app.storage.range(id) {
         Ok(Some(r)) => r,
@@ -312,8 +301,7 @@ async fn history(State(app): State<AppRef>, h: HeaderMap, Path(id): Path<String>
     }
 }
 
-async fn csv(State(app): State<AppRef>, h: HeaderMap, Path(id): Path<String>) -> R {
-    require_read!(app, h);
+async fn csv(State(app): State<AppRef>, Path(id): Path<String>) -> R {
     let Some(id) = session_id(&app, &id) else { return text(StatusCode::NOT_FOUND, "no such session") };
     let Ok(Some((a, b))) = app.storage.range(id) else { return text(StatusCode::NOT_FOUND, "no data") };
     match app.storage.history(id, a, b, 1, false) {
@@ -332,9 +320,8 @@ async fn csv(State(app): State<AppRef>, h: HeaderMap, Path(id): Path<String>) ->
 // ------------------------------------------------------------------ settings
 
 /// The part of the daemon configuration the web UI edits.
-#[derive(serde::Serialize, Deserialize)]
+#[derive(serde::Serialize)]
 struct Settings {
-    lidtrack_enabled: bool,
     guest_read: bool,
     api: ApiConfig,
     ramp: RampParams,
@@ -346,15 +333,13 @@ struct Settings {
 
 const SECRET_MASK: &str = "********";
 
-async fn settings_get(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_admin!(app, h);
+async fn settings_get(State(app): State<AppRef>) -> R {
     let c = app.config();
     let mut smtp = c.smtp.clone();
     if !smtp.password.is_empty() {
         smtp.password = SECRET_MASK.into();
     }
     Json(Settings {
-        lidtrack_enabled: c.daemon.lidtrack_enabled,
         guest_read: c.auth.guest_read(),
         api: c.api,
         ramp: c.ramp,
@@ -366,36 +351,69 @@ async fn settings_get(State(app): State<AppRef>, h: HeaderMap) -> R {
     .into_response()
 }
 
-async fn settings_put(State(app): State<AppRef>, h: HeaderMap, Json(s): Json<Settings>) -> R {
-    require_admin!(app, h);
-    let ramp = s.ramp.clone();
+/// Changes to [`Settings`]: only the sections that are present are touched, so
+/// a page left open does not write back stale values of other sections.
+#[derive(Deserialize)]
+struct SettingsPatch {
+    guest_read: Option<bool>,
+    api: Option<ApiConfig>,
+    ramp: Option<RampParams>,
+    alarms: Option<AlarmsConfig>,
+    smtp: Option<SmtpConfig>,
+    ui: Option<UiConfig>,
+    wifi: Option<WifiConfig>,
+}
+
+async fn settings_patch(State(app): State<AppRef>, Json(s): Json<SettingsPatch>) -> R {
+    if let Some(w) = &s.wifi
+        && let Err(e) = wifi::validate(&w.ap_ssid, &w.ap_password)
+    {
+        return err(StatusCode::BAD_REQUEST, format!("access point: {e}"));
+    }
+    let ramp_changed = s.ramp.is_some();
     let r = app.update_config(|c| {
-        c.daemon.lidtrack_enabled = s.lidtrack_enabled;
-        c.auth.guest_read = Some(s.guest_read);
-        c.api = s.api;
-        // keep an active ramp's start point unless ramping was switched off
-        let start = if s.ramp.enabled { c.ramp.start_setpoint } else { None };
-        c.ramp = RampParams { start_setpoint: start, ..s.ramp };
-        c.alarms.actions = s.alarms.actions;
-        c.alarms.email = s.alarms.email;
-        c.alarms.sms = s.alarms.sms;
-        c.alarms.push = s.alarms.push;
-        let pw = if s.smtp.password == SECRET_MASK { c.smtp.password.clone() } else { s.smtp.password.clone() };
-        c.smtp = SmtpConfig { password: pw, ..s.smtp };
-        c.ui = s.ui;
-        c.wifi = s.wifi;
+        if let Some(g) = s.guest_read {
+            c.auth.guest_read = Some(g);
+        }
+        if let Some(a) = s.api {
+            c.api = a;
+        }
+        if let Some(r) = s.ramp {
+            // keep an active ramp's start point unless ramping was switched off
+            let start = if r.enabled { c.ramp.start_setpoint } else { None };
+            c.ramp = RampParams { start_setpoint: start, ..r };
+        }
+        if let Some(a) = s.alarms {
+            // scripts are run as root, so their location is not editable from the UI
+            let scripts_dir = std::mem::take(&mut c.alarms.scripts_dir);
+            c.alarms = AlarmsConfig { scripts_dir, ..a };
+        }
+        if let Some(m) = s.smtp {
+            let password = if m.password == SECRET_MASK { c.smtp.password.clone() } else { m.password.clone() };
+            c.smtp = SmtpConfig { password, ..m };
+        }
+        if let Some(u) = s.ui {
+            c.ui = u;
+        }
+        if let Some(w) = s.wifi {
+            c.wifi.fallback_ap = w.fallback_ap;
+            c.wifi.ap_ssid = w.ap_ssid;
+            c.wifi.ap_password = w.ap_password;
+        }
+        c.ramp.clone()
     });
-    let mut ramp = ramp;
-    ramp.start_setpoint = app.config().ramp.start_setpoint;
-    app.device.reload_ramp(ramp);
     match r {
-        Ok(()) => Json(json!({ "ok": true })).into_response(),
+        Ok(ramp) => {
+            if ramp_changed {
+                app.device.reload_ramp(ramp);
+            }
+            Json(json!({ "ok": true })).into_response()
+        }
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
-async fn apikey_regen(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_admin!(app, h);
+async fn apikey_regen(State(app): State<AppRef>) -> R {
     let key = random_hex(16);
     let k2 = key.clone();
     match app.update_config(|c| c.api.key = k2) {
@@ -415,8 +433,7 @@ struct AlarmTestReq {
     stop: bool,
 }
 
-async fn alarm_test(State(app): State<AppRef>, h: HeaderMap, Json(r): Json<AlarmTestReq>) -> R {
-    require_admin!(app, h);
+async fn alarm_test(State(app): State<AppRef>, Json(r): Json<AlarmTestReq>) -> R {
     if r.probe > 3 {
         return err(StatusCode::BAD_REQUEST, "probe must be 0-3");
     }
@@ -434,8 +451,7 @@ struct NotifyTestReq {
     channel: Channel,
 }
 
-async fn notify_test(State(app): State<AppRef>, h: HeaderMap, Json(r): Json<NotifyTestReq>) -> R {
-    require_admin!(app, h);
+async fn notify_test(State(app): State<AppRef>, Json(r): Json<NotifyTestReq>) -> R {
     let env = alarms::sample_env(&app);
     let cfg = app.config();
     let ev = json!({ "probe": 0, "type": "H", "test": true });
@@ -447,48 +463,50 @@ async fn notify_test(State(app): State<AppRef>, h: HeaderMap, Json(r): Json<Noti
 
 // ------------------------------------------------------------------ firmware
 
-async fn firmware_info(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_admin!(app, h);
+async fn firmware_info(State(app): State<AppRef>) -> R {
     let cfg = app.config().firmware;
     let files: Vec<String> = firmware::bundled(&cfg).iter().map(|p| p.display().to_string()).collect();
     Json(json!({ "enabled": cfg.enabled, "bundled": files, "default": cfg.bundled_hex, "ucid": app.device.read(|c| c.ucid()) }))
         .into_response()
 }
 
-/// Read a multipart firmware upload (`hexfile`), or `url` / `bundled` fields.
-pub async fn read_fw_source(app: &AppRef, mut mp: Multipart) -> Result<firmware::Source, String> {
-    let mut source = None;
+/// A firmware upload form. Nothing is written to disk here, so callers can
+/// still reject the request after reading it.
+pub struct FirmwareForm {
+    pub source: Result<firmware::Source, String>,
+    pub apikey: Option<String>,
+}
+
+/// Read a multipart form with `hexfile`, `url` or `bundled`, and optionally `apikey`.
+pub async fn read_firmware_form(app: &AppRef, mut mp: Multipart) -> FirmwareForm {
+    let mut form = FirmwareForm { source: Err("Missing hexfile, url or bundled parameter".into()), apikey: None };
     while let Ok(Some(field)) = mp.next_field().await {
-        let name = field.name().unwrap_or("").to_string();
-        match name.as_str() {
+        match field.name().unwrap_or("") {
+            "apikey" => form.apikey = field.text().await.ok(),
             "hexfile" => {
-                let data = field.bytes().await.map_err(|e| e.to_string())?;
-                if data.len() > 512 * 1024 || !firmware::looks_like_hex(&data) {
-                    return Err("uploaded file is not an Intel HEX firmware image".into());
+                form.source = match field.bytes().await {
+                    Ok(data) => firmware::Source::hex(data.to_vec()),
+                    Err(e) => Err(e.to_string()),
                 }
-                let path = std::env::temp_dir().join("lm-upload.hex");
-                std::fs::write(&path, &data).map_err(|e| e.to_string())?;
-                source = Some(firmware::Source::File(path));
             }
             "url" => {
-                let u = field.text().await.unwrap_or_default();
-                if !u.trim().is_empty() {
-                    source = Some(firmware::Source::Url(u.trim().to_string()));
+                let u = field.text().await.unwrap_or_default().trim().to_string();
+                if !u.is_empty() {
+                    form.source = Ok(firmware::Source::Url(u));
                 }
             }
             "bundled" => {
-                let f = field.text().await.unwrap_or_default();
-                let allowed = firmware::bundled(&app.config().firmware);
-                let p = std::path::PathBuf::from(f.trim());
-                if !allowed.contains(&p) {
-                    return Err("unknown bundled firmware".into());
-                }
-                source = Some(firmware::Source::File(p));
+                let p = std::path::PathBuf::from(field.text().await.unwrap_or_default().trim());
+                form.source = if firmware::bundled(&app.config().firmware).contains(&p) {
+                    Ok(firmware::Source::File(p))
+                } else {
+                    Err("unknown bundled firmware".into())
+                };
             }
             _ => {}
         }
     }
-    source.ok_or_else(|| "Missing hexfile, url or bundled parameter".into())
+    form
 }
 
 pub fn spawn_update(app: &AppRef, src: firmware::Source) -> R {
@@ -500,9 +518,8 @@ pub fn spawn_update(app: &AppRef, src: firmware::Source) -> R {
     line_stream(rx)
 }
 
-async fn firmware_post(State(app): State<AppRef>, h: HeaderMap, mp: Multipart) -> R {
-    require_admin!(app, h);
-    match read_fw_source(&app, mp).await {
+async fn firmware_post(State(app): State<AppRef>, mp: Multipart) -> R {
+    match read_firmware_form(&app, mp).await.source {
         Ok(src) => spawn_update(&app, src),
         Err(e) => text(StatusCode::BAD_REQUEST, e),
     }
@@ -510,8 +527,7 @@ async fn firmware_post(State(app): State<AppRef>, h: HeaderMap, mp: Multipart) -
 
 // ------------------------------------------------------------------ wifi
 
-async fn wifi_status(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_admin!(app, h);
+async fn wifi_status(State(app): State<AppRef>) -> R {
     let cfg = app.config().wifi;
     if !cfg.enabled {
         return Json(json!({ "available": false, "disabled": true })).into_response();
@@ -519,12 +535,7 @@ async fn wifi_status(State(app): State<AppRef>, h: HeaderMap) -> R {
     Json(wifi::status(&app).await).into_response()
 }
 
-async fn wifi_scan(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_admin!(app, h);
-    let cfg = app.config().wifi;
-    if !cfg.enabled {
-        return err(StatusCode::SERVICE_UNAVAILABLE, "wifi management disabled");
-    }
+async fn wifi_scan(State(app): State<AppRef>) -> R {
     match wifi::scan(&app).await {
         Ok(n) => Json(n).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, e),
@@ -538,12 +549,7 @@ struct ConnectReq {
     password: String,
 }
 
-async fn wifi_connect(State(app): State<AppRef>, h: HeaderMap, Json(r): Json<ConnectReq>) -> R {
-    require_admin!(app, h);
-    let cfg = app.config().wifi;
-    if !cfg.enabled {
-        return err(StatusCode::SERVICE_UNAVAILABLE, "wifi management disabled");
-    }
+async fn wifi_connect(State(app): State<AppRef>, Json(r): Json<ConnectReq>) -> R {
     if let Err(e) = wifi::validate(&r.ssid, &r.password) {
         return err(StatusCode::BAD_REQUEST, e);
     }
@@ -567,20 +573,14 @@ async fn wifi_connect(State(app): State<AppRef>, h: HeaderMap, Json(r): Json<Con
     }
 }
 
-async fn wifi_hotspot(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_admin!(app, h);
-    let cfg = app.config().wifi;
-    if !cfg.enabled {
-        return err(StatusCode::SERVICE_UNAVAILABLE, "wifi management disabled");
-    }
+async fn wifi_hotspot(State(app): State<AppRef>) -> R {
     match wifi::start_ap(&app, true).await {
         Ok(m) => Json(json!({ "ok": true, "message": m })).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, e),
     }
 }
 
-async fn wifi_hotspot_stop(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_admin!(app, h);
+async fn wifi_hotspot_stop(State(app): State<AppRef>) -> R {
     match wifi::stop_ap(&app).await {
         Ok(m) => Json(json!({ "ok": true, "message": m })).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, e),
@@ -644,8 +644,7 @@ async fn password(State(app): State<AppRef>, h: HeaderMap, Json(r): Json<Passwor
 
 // ------------------------------------------------------------------ diagnostics
 
-async fn unkprobe(State(app): State<AppRef>, h: HeaderMap, Path(op): Path<String>) -> R {
-    require_admin!(app, h);
+async fn unkprobe(State(app): State<AppRef>, Path(op): Path<String>) -> R {
     match op.as_str() {
         "start" => {
             app.device.with_core(|c| c.with_ctx(|p, ctx| p.unkprobe.start(ctx)));
@@ -668,8 +667,7 @@ async fn unkprobe(State(app): State<AppRef>, h: HeaderMap, Path(op): Path<String
     }
 }
 
-async fn peaks(State(app): State<AppRef>, h: HeaderMap) -> R {
-    require_read!(app, h);
+async fn peaks(State(app): State<AppRef>) -> R {
     let (state, text) = app.device.read(|c| (serde_json::to_value(&c.peaks.state).ok(), c.peaks.describe()));
     Json(json!({ "state": state, "text": text })).into_response()
 }

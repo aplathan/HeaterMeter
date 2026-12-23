@@ -45,13 +45,15 @@ the serial port, serves the web UI and the LinkMeter-compatible HTTP API, \
 records cook history and sends alarm notifications."""
 section = "misc"
 priority = "optional"
-depends = "$auto"
+depends = "$auto, ca-certificates"
 recommends = "avrdude, gpiod, network-manager, avahi-daemon, iw"
-conf-files = ["/etc/linkmeter/config.toml"]
+# config.toml is not packaged: the daemon creates and rewrites it, so it must
+# not be a dpkg conffile (upgrades would stop to ask about local changes)
+conf-files = ["/etc/avahi/services/heatermeter.service", "/etc/NetworkManager/dnsmasq-shared.d/heatermeter.conf"]
 maintainer-scripts = "../../packaging/debian"
 assets = [
   ["target/release/linkmeterd", "usr/bin/", "755"],
-  ["../../packaging/config.toml", "etc/linkmeter/config.toml", "600"],
+  ["../../packaging/config.toml", "usr/share/linkmeter/config.example.toml", "644"],
   ["../../packaging/scripts-README", "etc/linkmeter/scripts/README", "644"],
   ["../../packaging/avahi/heatermeter.service", "etc/avahi/services/heatermeter.service", "644"],
   ["../../packaging/firmware/hm.hex", "usr/share/linkmeter/hm.hex", "644"],

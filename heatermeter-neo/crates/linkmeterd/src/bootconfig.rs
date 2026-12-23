@@ -7,6 +7,7 @@
 //! other values are remembered so they are only applied again when changed.
 
 use crate::app::AppRef;
+use crate::cmd;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -85,12 +86,61 @@ fn valid_hostname(h: &str) -> bool {
 }
 
 async fn sh(cmd: &str, args: &[&str]) -> Result<(), String> {
-    let out = tokio::process::Command::new(cmd).args(args).output().await.map_err(|e| format!("{cmd}: {e}"))?;
-    if out.status.success() { Ok(()) } else { Err(format!("{cmd}: {}", String::from_utf8_lossy(&out.stderr).trim())) }
+    cmd::run(cmd, args, 60).await.map(|_| ())
 }
 
 fn has(cmd: &str) -> bool {
     std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file())).unwrap_or(false)
+}
+
+type State = BTreeMap<String, String>;
+
+fn state_path(app: &AppRef) -> PathBuf {
+    app.config().daemon.data_dir.join("bootconfig.json")
+}
+
+/// Values applied earlier, exactly as written in the file.
+fn load_state(app: &AppRef) -> State {
+    std::fs::read_to_string(state_path(app)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_state(app: &AppRef, state: &State) {
+    let r = serde_json::to_string_pretty(state).map_err(std::io::Error::other);
+    if let Err(e) = r.and_then(|s| std::fs::write(state_path(app), s)) {
+        tracing::warn!("cannot save boot config state: {e}");
+    }
+}
+
+/// Switch HeaterMeter's temperature units once it is up, converting the
+/// setpoint like the web UI does. Remembered as applied only when HeaterMeter
+/// reports the new units; otherwise it is tried again at the next boot.
+async fn apply_units(app: AppRef, units: char, raw: String) {
+    for _ in 0..120 {
+        let (current, setpoint) = app.device.read(|c| {
+            let ready = c.config_complete() && c.status.has_update();
+            let u = c.config().and_then(|m| m.get("u")).map(|v| v.as_str()).filter(|_| ready);
+            (u, c.status.set.parse::<f64>().ok())
+        });
+        if let Some(cur) = current {
+            if cur == units.to_string() {
+                let mut state = load_state(&app);
+                state.insert("units".into(), raw);
+                save_state(&app, &state);
+                tracing::info!("temperature units are {units}");
+                return;
+            }
+            let value = match setpoint.filter(|sp| *sp > 0.0) {
+                Some(sp) => {
+                    let sp = if units == 'C' { hm_protocol::f_to_c(sp) } else { hm_protocol::c_to_f(sp) };
+                    format!("{}{units}", sp.round() as i64)
+                }
+                None => units.to_string(),
+            };
+            let _ = app.device.set("sp", &value);
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    tracing::warn!("could not set temperature units, trying again at the next boot");
 }
 
 /// Apply the boot configuration file if present. Returns log lines.
@@ -103,9 +153,7 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
     let mut log = Vec::new();
     let Ok(text) = std::fs::read_to_string(path) else { return log };
     let vals: BTreeMap<String, String> = parse(&text).into_iter().map(|e| (e.key, e.value)).collect();
-    let state_path = app.config().daemon.data_dir.join("bootconfig.json");
-    let mut state: BTreeMap<String, String> =
-        std::fs::read_to_string(&state_path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    let mut state = load_state(app);
     // A value is "new" when it is non-empty and differs from what was applied before.
     // Secrets are always new when present (they are blanked after use).
     const KEYS: [&str; 9] = [
@@ -128,11 +176,13 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
         .collect();
     let new = |k: &str| pending.get(k).cloned();
     let mut applied: Vec<String> = Vec::new();
-    let mut ok = |k: &str, v: &str, log: &mut Vec<String>, msg: String| {
+    let mut ok = |k: &str, log: &mut Vec<String>, msg: String| {
         log.push(msg);
         applied.push(k.to_string());
-        if !SECRETS.contains(&k) {
-            state.insert(k.to_string(), v.to_string());
+        if !SECRETS.contains(&k)
+            && let Some(raw) = vals.get(k)
+        {
+            state.insert(k.to_string(), raw.clone());
         }
     };
 
@@ -146,7 +196,7 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
             };
             let _ = sh("rfkill", &["unblock", "wifi"]).await;
             match r {
-                Ok(()) => ok("wifi_country", &cc, &mut log, format!("wifi country set to {cc}")),
+                Ok(()) => ok("wifi_country", &mut log, format!("wifi country set to {cc}")),
                 Err(e) => log.push(format!("wifi_country: {e}")),
             }
         } else {
@@ -166,7 +216,7 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
                 Ok(()) => {
                     let _ = sh("hostnamectl", &["set-hostname", &h]).await;
                     let _ = sh("systemctl", &["try-restart", "avahi-daemon"]).await;
-                    ok("hostname", &h, &mut log, format!("hostname set to {h}"))
+                    ok("hostname", &mut log, format!("hostname set to {h}"))
                 }
                 Err(e) => log.push(format!("hostname: {e}")),
             }
@@ -178,7 +228,7 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
     if let Some(tz) = new("timezone") {
         if !tz.contains("..") && Path::new("/usr/share/zoneinfo").join(&tz).is_file() {
             match sh("timedatectl", &["set-timezone", &tz]).await {
-                Ok(()) => ok("timezone", &tz, &mut log, format!("timezone set to {tz}")),
+                Ok(()) => ok("timezone", &mut log, format!("timezone set to {tz}")),
                 Err(e) => log.push(format!("timezone: {e}")),
             }
         } else {
@@ -186,31 +236,20 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
         }
     }
 
-    // Access point settings
-    let ap_ssid = new("ap_ssid");
-    let ap_pw = new("ap_password");
-    if ap_ssid.is_some() || ap_pw.is_some() {
-        if let Some(p) = &ap_pw
-            && !(8..=63).contains(&p.len())
-        {
+    // Access point settings: each is checked together with the current other one
+    let wifi = app.config().wifi;
+    if let Some(p) = new("ap_password") {
+        if crate::wifi::validate(&wifi.ap_ssid, &p).is_err() {
             log.push("ap_password: must be 8-63 characters, ignored".into());
+        } else if app.update_config(|c| c.wifi.ap_password = p).is_ok() {
+            ok("ap_password", &mut log, "access point password set".into());
         }
-        let ap_pw = ap_pw.filter(|p| (8..=63).contains(&p.len()));
-        let r = app.update_config(|c| {
-            if let Some(s) = &ap_ssid {
-                c.wifi.ap_ssid = s.chars().take(32).collect();
-            }
-            if let Some(p) = &ap_pw {
-                c.wifi.ap_password = p.clone();
-            }
-        });
-        if r.is_ok() {
-            if let Some(s) = &ap_ssid {
-                ok("ap_ssid", s, &mut log, format!("access point name set to {s}"));
-            }
-            if let Some(p) = &ap_pw {
-                ok("ap_password", p, &mut log, "access point password set".into());
-            }
+    }
+    if let Some(s) = new("ap_ssid") {
+        if let Err(e) = crate::wifi::validate(&s, "") {
+            log.push(format!("ap_ssid: {e}, ignored"));
+        } else if app.update_config(|c| c.wifi.ap_ssid = s.clone()).is_ok() {
+            ok("ap_ssid", &mut log, format!("access point name set to {s}"));
         }
     }
 
@@ -224,9 +263,9 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
         let pw = pw.unwrap_or_default();
         match crate::wifi::save_network(&app.config().wifi, &ssid, &pw).await {
             Ok(_) => {
-                ok("wifi_ssid", &ssid, &mut log, format!("wifi network {ssid} saved"));
+                ok("wifi_ssid", &mut log, format!("wifi network {ssid} saved"));
                 if !pw.is_empty() {
-                    ok("wifi_password", &pw, &mut log, "wifi password set".into());
+                    ok("wifi_password", &mut log, "wifi password set".into());
                 }
             }
             Err(e) => log.push(format!("wifi: {e}")),
@@ -239,7 +278,7 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
                 Ok(hash) => {
                     if app.update_config(|c| c.auth.password_hash = hash).is_ok() {
                         let _ = app.storage.auth_clear();
-                        ok("admin_password", &pw, &mut log, "admin password set".into());
+                        ok("admin_password", &mut log, "admin password set".into());
                     }
                 }
                 Err(e) => log.push(format!("admin_password: {e}")),
@@ -249,27 +288,25 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
         }
     }
 
-    if let Some(u) = new("units") {
-        let u = u.trim().to_ascii_uppercase();
-        let u = u.trim_start_matches('°');
-        if u == "C" || u == "F" {
-            app.set_pending_units(u.chars().next());
-            ok("units", u, &mut log, format!("temperature units will be set to {u}"));
-        } else {
-            log.push(format!("units: must be C or F, got {u:?}"));
-        }
-    }
-
     if !applied.is_empty() {
-        if let Ok(s) = serde_json::to_string_pretty(&state) {
-            let _ = std::fs::write(&state_path, s);
-        }
+        save_state(app, &state);
         let secrets: Vec<String> = applied.iter().filter(|k| SECRETS.contains(&k.as_str())).cloned().collect();
         if !secrets.is_empty() {
             let stamp = chrono_like_now();
             if let Err(e) = std::fs::write(path, redact(&text, &secrets, &stamp)) {
                 log.push(format!("cannot rewrite {}: {e}", path.display()));
             }
+        }
+    }
+
+    // Last, because it saves the state itself once HeaterMeter has switched
+    if let Some(raw) = new("units") {
+        match raw.trim().trim_start_matches('°').to_ascii_uppercase().as_str() {
+            u @ ("C" | "F") => {
+                log.push(format!("temperature units will be set to {u}"));
+                tokio::spawn(apply_units(app.clone(), if u == "C" { 'C' } else { 'F' }, raw));
+            }
+            _ => log.push(format!("units: must be C or F, got {raw:?}")),
         }
     }
     log

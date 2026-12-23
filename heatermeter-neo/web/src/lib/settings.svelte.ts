@@ -1,7 +1,8 @@
 // Daemon-side settings (alarms, notifications, ramp, api...) shared by the settings pages.
 
-import { get, send, type Settings } from './api'
-import { live } from './live.svelte'
+import { untrack } from 'svelte'
+import { get, send, setValues, type Settings } from './api'
+import { live, refreshConfig } from './live.svelte'
 
 export const daemon = $state({
   settings: null as Settings | null,
@@ -22,10 +23,34 @@ export async function loadSettings() {
   }
 }
 
-export async function saveSettings() {
-  if (!daemon.settings) return
-  await send('PUT', '/settings', daemon.settings)
+/**
+ * Save the given sections only, so a page left open does not write back old
+ * values of something changed elsewhere (e.g. a ramp that has finished).
+ */
+export async function saveSettings(...sections: (keyof Settings)[]) {
+  const s = daemon.settings
+  if (!s) return
+  await send('PATCH', '/settings', Object.fromEntries(sections.map((k) => [k, s[k]])))
   await loadSettings()
+}
+
+/** Write values to HeaterMeter and read back what it reports. */
+export async function saveDevice(vals: Record<string, string>) {
+  const r = await setValues(vals)
+  // HeaterMeter answers each command with the new values, about 100 ms apart
+  await new Promise((res) => setTimeout(res, 500 + 100 * Object.keys(vals).length))
+  await refreshConfig()
+  if (!r.ok) throw new Error(r.log)
+}
+
+/** Reload a form when the device configuration changes, unless it has edits. */
+export function followConfig(dirty: () => boolean, reload: () => void) {
+  $effect(() => {
+    void live.config
+    untrack(() => {
+      if (!dirty()) reload()
+    })
+  })
 }
 
 /** Feedback helper: run an async action and expose a transient message. */

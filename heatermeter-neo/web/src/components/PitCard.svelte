@@ -219,11 +219,6 @@
     grid-template-columns: repeat(3, 1fr);
     gap: 6px;
   }
-  .seg button.sel {
-    background: var(--accent);
-    color: var(--accent-text);
-    border-color: transparent;
-  }
   @media (max-width: 520px) {
     .meters {
       grid-template-columns: 1fr;

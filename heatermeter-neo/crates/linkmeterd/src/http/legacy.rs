@@ -3,38 +3,49 @@
 
 use super::*;
 use axum::extract::{Multipart, Path, Query, RawQuery};
+use axum::http::Method;
 use axum::response::Redirect;
 use axum::routing::{any, get, post};
 use std::collections::HashMap;
 
 const API_VERSION: u32 = 1;
 
-pub fn routes() -> Router<AppRef> {
-    Router::new()
-        .route("/luci", get(to_root))
-        .route("/luci/", get(to_root))
-        .route("/luci/lm", get(to_root))
-        .route("/luci/lm/", get(to_root))
+pub fn routes(app: &AppRef) -> Router<AppRef> {
+    let read = Router::new()
         .route("/luci/lm/hmstatus", get(hmstatus))
         .route("/luci/lm/rfstatus", get(rfstatus))
         .route("/luci/lm/conf", get(conf))
         .route("/luci/lm/hist", get(hist))
         .route("/luci/lm/stream", get(stream))
-        .route("/luci/lm/dluri", post(dluri))
         .route("/luci/lm/light", get(light))
         .route("/luci/admin/lm/light", get(light))
-        .route("/luci/lm/api", get(api_version))
-        .route("/luci/lm/api/version", get(api_version))
         .route("/luci/lm/api/status", get(api_status_root))
         .route("/luci/lm/api/status/{*path}", get(api_status))
-        .route("/luci/lm/api/config", any(api_config_root))
-        .route("/luci/lm/api/config/{*path}", any(api_config))
+        .route("/luci/lm/api/config", get(api_config_get_all))
+        .route("/luci/lm/api/config/{*path}", get(api_config_get))
+        .route_layer(axum::middleware::from_fn_with_state(app.clone(), require_read));
+
+    // Writes check the API key (which may be in the body) or the admin session themselves
+    let write = Router::new()
+        .route("/luci/lm/api/config", post(api_config_set_all))
+        .route("/luci/lm/api/config/{*path}", post(api_config_set))
         .route("/luci/lm/api/fw", post(api_fw))
         .route("/luci/admin/lm/set", any(admin_set))
-        .route("/luci/admin/lm/reboot", get(admin_reboot))
+        .route("/luci/admin/lm/reboot", any(admin_reboot));
+
+    Router::new()
+        .route("/luci", get(to_root))
+        .route("/luci/", get(to_root))
+        .route("/luci/lm", get(to_root))
+        .route("/luci/lm/", get(to_root))
+        .route("/luci/lm/dluri", post(dluri))
+        .route("/luci/lm/api", get(api_version))
+        .route("/luci/lm/api/version", get(api_version))
         .route("/luci/admin/lm", get(to_settings))
         .route("/luci/admin/lm/{*rest}", get(to_settings))
         .route("/luci/ssdp", get(ssdp_xml))
+        .merge(read)
+        .merge(write)
 }
 
 type R = Response<Body>;
@@ -93,7 +104,7 @@ async fn hist(State(app): State<AppRef>, Query(q): Query<HashMap<String, String>
 
 async fn stream(State(app): State<AppRef>) -> R {
     let c = cors(&app);
-    event_stream(&app, false, c)
+    event_stream(&app, c)
 }
 
 /// Echo a data URI back as a file download (graph PNG export).
@@ -229,133 +240,109 @@ async fn api_status_inner(app: AppRef, h: HeaderMap, path: &str) -> R {
     with_cors(r, cors)
 }
 
-async fn read_form(method: &axum::http::Method, query: Option<String>, body: Bytes) -> Vec<(String, String)> {
+fn read_form(method: &Method, query: Option<String>, body: Bytes) -> Vec<(String, String)> {
     let mut v = query.map(|q| parse_form(q.as_bytes())).unwrap_or_default();
-    if method == axum::http::Method::POST {
+    if method == Method::POST {
         v.extend(parse_form(&body));
     }
     v
 }
 
-async fn api_config_root(
-    State(app): State<AppRef>,
-    method: axum::http::Method,
-    h: HeaderMap,
-    RawQuery(q): RawQuery,
-    body: Bytes,
-) -> R {
-    api_config_inner(app, method, h, None, q, body).await
+async fn api_config_get_all(State(app): State<AppRef>, h: HeaderMap) -> R {
+    match api_auth(&app, &h, false, None) {
+        Ok(cors) => with_cors(json_raw(app.device.config_json()), cors),
+        Err(r) => r,
+    }
 }
 
-async fn api_config(
+async fn api_config_get(State(app): State<AppRef>, h: HeaderMap, Path(path): Path<String>) -> R {
+    match api_auth(&app, &h, false, None) {
+        Ok(cors) => {
+            let v = app.device.read(|c| c.config_map().get(first_segment(&path)).map(|v| v.as_str()));
+            with_cors(text(StatusCode::OK, v.unwrap_or_else(|| "null".into())), cors)
+        }
+        Err(r) => r,
+    }
+}
+
+fn first_segment(path: &str) -> &str {
+    path.split('/').find(|s| !s.is_empty()).unwrap_or("")
+}
+
+async fn api_config_set_all(State(app): State<AppRef>, h: HeaderMap, RawQuery(q): RawQuery, body: Bytes) -> R {
+    let form = read_form(&Method::POST, q, body);
+    api_config_write(app, h, form.clone(), form).await
+}
+
+async fn api_config_set(
     State(app): State<AppRef>,
-    method: axum::http::Method,
     h: HeaderMap,
     Path(path): Path<String>,
     RawQuery(q): RawQuery,
     body: Bytes,
 ) -> R {
-    let param = path.split('/').find(|s| !s.is_empty()).map(str::to_string);
-    api_config_inner(app, method, h, param, q, body).await
+    let form = read_form(&Method::POST, q, body);
+    let key = first_segment(&path).to_string();
+    let value = form_value(&form, &key).or_else(|| form_value(&form, "value")).unwrap_or_default();
+    api_config_write(app, h, form, vec![(key, value)]).await
 }
 
-async fn api_config_inner(
-    app: AppRef,
-    method: axum::http::Method,
-    h: HeaderMap,
-    param: Option<String>,
-    q: Option<String>,
-    body: Bytes,
-) -> R {
-    let write = method == axum::http::Method::POST;
-    let form = read_form(&method, q, body).await;
-    let key = form.iter().find(|(k, _)| k == "apikey").map(|(_, v)| v.clone());
-    let cors = match api_auth(&app, &h, write, key.as_deref()) {
-        Ok(c) => c,
-        Err(r) => return r,
-    };
-    if write {
-        let vals = match &param {
-            Some(p) => {
-                let v = form.iter().find(|(k, _)| k == p || k == "value").map(|(_, v)| v.clone()).unwrap_or_default();
-                vec![(p.clone(), v)]
-            }
-            None => form,
-        };
-        let (st, msg) = super::api::api_set(&app, "api_write", vals).await;
-        return with_cors(text(st, msg), cors);
-    }
-    let r = match param {
-        Some(p) => {
-            let v = app.device.read(|c| c.config_map().get(&p).map(|v| v.as_str()));
-            text(StatusCode::OK, v.unwrap_or_else(|| "null".into()))
+async fn api_config_write(app: AppRef, h: HeaderMap, form: Vec<(String, String)>, vals: Vec<(String, String)>) -> R {
+    match api_auth(&app, &h, true, form_value(&form, "apikey").as_deref()) {
+        Ok(cors) => {
+            let (st, msg) = super::api::api_set(&app, "api_write", vals).await;
+            with_cors(text(st, msg), cors)
         }
-        None => json_raw(app.device.config_json()),
-    };
-    with_cors(r, cors)
+        Err(r) => r,
+    }
 }
 
 async fn api_fw(State(app): State<AppRef>, h: HeaderMap, RawQuery(q): RawQuery, mp: Multipart) -> R {
-    // apikey may be in the query string or the multipart body; check the query first
-    let qkey = q.as_deref().map(|q| parse_form(q.as_bytes())).unwrap_or_default();
-    let qkey = qkey.iter().find(|(k, _)| k == "apikey").map(|(_, v)| v.clone());
-    let (src, form_key) = read_fw_multipart(&app, mp).await;
-    let key = qkey.or(form_key);
-    if let Err(r) = api_auth(&app, &h, true, key.as_deref()) {
+    // the key may be in the query string or the multipart body
+    let query_key = q.and_then(|q| form_value(&parse_form(q.as_bytes()), "apikey"));
+    let form = super::api::read_firmware_form(&app, mp).await;
+    if let Err(r) = api_auth(&app, &h, true, query_key.or(form.apikey).as_deref()) {
         return r;
     }
-    match src {
+    match form.source {
         Ok(s) => super::api::spawn_update(&app, s),
         Err(e) => text(StatusCode::BAD_REQUEST, e),
     }
 }
 
-async fn read_fw_multipart(
-    app: &AppRef,
-    mut mp: Multipart,
-) -> (Result<crate::firmware::Source, String>, Option<String>) {
-    let mut key = None;
-    let mut src = Err("Missing hexfile POST parameter".to_string());
-    while let Ok(Some(f)) = mp.next_field().await {
-        match f.name() {
-            Some("apikey") => key = f.text().await.ok(),
-            Some("hexfile") => {
-                let data = f.bytes().await.unwrap_or_default();
-                src = if crate::firmware::looks_like_hex(&data) && data.len() <= 512 * 1024 {
-                    let p = std::env::temp_dir().join("lm-upload.hex");
-                    std::fs::write(&p, &data).map(|_| crate::firmware::Source::File(p)).map_err(|e| e.to_string())
-                } else {
-                    Err("hexfile is not an Intel HEX firmware image".into())
-                };
-            }
-            _ => {}
-        }
+/// Who may change things through `/luci/admin/lm/*`: anyone with the API key,
+/// or the logged in admin by POST from our own pages. A GET needs the key,
+/// because any web page can make a browser follow a link.
+fn admin_writer(app: &AppRef, method: &Method, h: &HeaderMap, form: &[(String, String)]) -> Option<&'static str> {
+    if apikey_ok(app, h, form_value(form, "apikey").as_deref()) {
+        Some("api_write")
+    } else if method == Method::POST && same_origin(h) && is_admin(app, h) {
+        Some("root")
+    } else {
+        None
     }
-    let _ = app;
-    (src, key)
 }
 
-/// `/luci/admin/lm/set`: requires an admin session or the API key.
-async fn admin_set(
+const WRITE_REFUSED: &str = "Login and POST, or an apikey, required";
+
+async fn admin_set(State(app): State<AppRef>, method: Method, h: HeaderMap, RawQuery(q): RawQuery, body: Bytes) -> R {
+    let form = read_form(&method, q, body);
+    let Some(user) = admin_writer(&app, &method, &h, &form) else {
+        return text(StatusCode::FORBIDDEN, WRITE_REFUSED);
+    };
+    let (st, msg) = super::api::api_set(&app, user, form).await;
+    text(st, msg)
+}
+
+async fn admin_reboot(
     State(app): State<AppRef>,
-    method: axum::http::Method,
+    method: Method,
     h: HeaderMap,
     RawQuery(q): RawQuery,
     body: Bytes,
 ) -> R {
-    let form = read_form(&method, q, body).await;
-    let key = form.iter().find(|(k, _)| k == "apikey").map(|(_, v)| v.clone());
-    let admin = is_admin(&app, &h);
-    if !admin && !apikey_ok(&app, &h, key.as_deref()) {
-        return text(StatusCode::FORBIDDEN, "Login required");
-    }
-    let (st, msg) = super::api::api_set(&app, if admin { "root" } else { "api_write" }, form).await;
-    text(st, msg)
-}
-
-async fn admin_reboot(State(app): State<AppRef>, h: HeaderMap) -> R {
-    if !is_admin(&app, &h) {
-        return text(StatusCode::FORBIDDEN, "Login required");
+    if admin_writer(&app, &method, &h, &read_form(&method, q, body)).is_none() {
+        return text(StatusCode::FORBIDDEN, WRITE_REFUSED);
     }
     app.device.reboot();
     text(StatusCode::OK, "Rebooting AVR... OK")

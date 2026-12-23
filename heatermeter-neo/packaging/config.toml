@@ -1,6 +1,6 @@
-# linkmeterd configuration (Raspberry Pi defaults).
-# Most settings are edited from the web UI; this file is rewritten by the
-# daemon when settings change.
+# Example of /etc/linkmeter/config.toml with the defaults.
+# The daemon creates that file on first start and rewrites it when settings
+# change in the web UI, so comments added there are lost.
 
 [daemon]
 serial_device = "auto"      # /dev/serial0, /dev/ttyS0 or /dev/ttyAMA0; "sim" = simulator

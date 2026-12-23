@@ -27,11 +27,6 @@ fn trim_zeros(s: &str) -> &str {
     if s.contains('.') { s.trim_end_matches('0').trim_end_matches('.') } else { s }
 }
 
-/// Format an optional number as a JSON literal (`null` when absent).
-pub fn json_num(v: Option<f64>) -> String {
-    v.map(fmt_num).unwrap_or_else(|| "null".into())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

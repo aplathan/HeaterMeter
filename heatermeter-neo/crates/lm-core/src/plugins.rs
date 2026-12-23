@@ -83,7 +83,8 @@ impl Ramp {
         if vals.is_empty() {
             return;
         }
-        let watch = vals.iter().sum::<f64>() / self.params.watch.len() as f64;
+        // Unplugged probes are left out (the Lua original divided by all of them)
+        let watch = vals.iter().sum::<f64>() / vals.len() as f64;
         let (trigger, target) = (self.params.trigger, self.params.target);
 
         if !self.ramping && (watch > trigger || self.start_setpoint.is_some()) {
@@ -282,6 +283,9 @@ pub struct NetInfo {
 
 pub const TOPIC_NETINFO: u8 = 0;
 
+/// Address of the device on its own wifi access point (a /24 network).
+pub const AP_ADDR: &str = "192.168.201.1";
+
 impl NetInfo {
     pub fn on_interactive(&mut self, topic: u8, opaque: u8, btn: u8, ctx: &mut Ctx) {
         if topic != TOPIC_NETINFO {
@@ -304,12 +308,14 @@ impl NetInfo {
             0 => ("\u{2}   Network   \u{2}".to_string(), "  Information  ".to_string()),
             1 => ("Network Address".to_string(), self.ip.clone().unwrap_or_else(|| "Unknown".into())),
             2 => ("Wifi".to_string(), self.wifi.clone().unwrap_or_else(|| "Not connected".into())),
-            _ if toggled && !self.ap_active => ("Starting AP...".to_string(), "192.168.201.1".to_string()),
+            _ if toggled && !self.ap_active => ("Starting AP...".to_string(), AP_ADDR.to_string()),
             _ if toggled => ("Stopping AP...".to_string(), "Joining wifi".to_string()),
             _ if self.ap_active => ("Stop Wifi AP".to_string(), "Press DOWN".to_string()),
             _ => ("Start Wifi AP".to_string(), "Press DOWN".to_string()),
         };
-        let clip = |s: String| s.replace(',', " ").chars().take(16).collect::<String>();
-        ctx.write(Command::set("hi", format!("{opaque},{},{}", clip(l1), clip(l2))));
+        ctx.write(Command::set(
+            "hi",
+            format!("{opaque},{},{}", hm_protocol::lcd_text(&l1), hm_protocol::lcd_text(&l2)),
+        ));
     }
 }

@@ -266,6 +266,39 @@ pub fn is_valid_set_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 8 && key.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
+pub fn f_to_c(f: f64) -> f64 {
+    (f - 32.0) * 5.0 / 9.0
+}
+
+pub fn c_to_f(c: f64) -> f64 {
+    c * 9.0 / 5.0 + 32.0
+}
+
+/// Characters per line on the LCD.
+pub const LCD_WIDTH: usize = 16;
+
+/// Make text safe for one LCD line: `,` separates fields in the protocol, the
+/// display has no accented letters, and a line holds 16 characters. Control
+/// characters 1-8 are the LCD's custom glyphs and are kept.
+pub fn lcd_text(s: &str) -> String {
+    s.chars()
+        .take(LCD_WIDTH)
+        .map(|c| match c {
+            ',' | '\n' | '\r' | '\0' => ' ',
+            'ä' | 'å' | 'á' | 'à' => 'a',
+            'Ä' | 'Å' => 'A',
+            'ö' | 'ø' | 'ó' => 'o',
+            'Ö' | 'Ø' => 'O',
+            'ü' => 'u',
+            'Ü' => 'U',
+            'é' | 'è' => 'e',
+            'É' => 'E',
+            c if c.is_ascii() => c,
+            _ => '?',
+        })
+        .collect()
+}
+
 /// Normalize a setpoint value the way `lmadmin.api_set` did: uppercase,
 /// `NN%` -> `-NN`, `OFF` -> `O`.
 pub fn normalize_setpoint(v: &str) -> String {

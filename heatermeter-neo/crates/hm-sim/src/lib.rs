@@ -113,11 +113,11 @@ impl Simulator {
     }
 
     fn to_units(&self, f: f64) -> f64 {
-        if self.units == 'C' { (f - 32.0) * 5.0 / 9.0 } else { f }
+        if self.units == 'C' { hm_protocol::f_to_c(f) } else { f }
     }
 
     fn units_to_f(&self, v: f64) -> f64 {
-        if self.units == 'C' { v * 9.0 / 5.0 + 32.0 } else { v }
+        if self.units == 'C' { hm_protocol::c_to_f(v) } else { v }
     }
 
     /// Set a probe temperature (F) and plug state, for tests.

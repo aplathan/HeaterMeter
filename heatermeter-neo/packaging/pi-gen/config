@@ -9,9 +9,9 @@ RELEASE=bookworm
 TARGET_HOSTNAME=heatermeter
 LOCALE_DEFAULT=en_US.UTF-8
 TIMEZONE_DEFAULT=Europe/Helsinki
-ENABLE_SSH=1
-# Set a real password, or remove these two lines to be asked on first boot
-FIRST_USER_NAME=pi
-FIRST_USER_PASS=heatermeter
-DISABLE_FIRST_BOOT_USER_RENAME=1
+# No default login: an image with a known password and SSH enabled is open to
+# anyone on the network. HeaterMeter itself does not need a login. For shell
+# access use Raspberry Pi OS's own files on the boot partition: `userconf.txt`
+# (user:encrypted-password) and an empty file named `ssh`.
+ENABLE_SSH=0
 STAGE_LIST="stage0 stage1 stage2 stage-heatermeter"

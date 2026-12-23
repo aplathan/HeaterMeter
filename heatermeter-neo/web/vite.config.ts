@@ -9,9 +9,10 @@ export default defineConfig({
   plugins: [svelte()],
   server: {
     proxy: {
-      '/api': { target, changeOrigin: true },
-      '/luci': { target, changeOrigin: true },
-      '/user.css': { target, changeOrigin: true },
+      // Keep the original Host header: the daemon refuses cross-site changes
+      '/api': target,
+      '/luci': target,
+      '/user.css': target,
     },
   },
   build: {
