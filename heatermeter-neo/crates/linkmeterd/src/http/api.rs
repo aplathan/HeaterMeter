@@ -399,6 +399,12 @@ async fn settings_patch(State(app): State<AppRef>, Json(s): Json<SettingsPatch>)
     {
         return err(StatusCode::BAD_REQUEST, format!("access point: {e}"));
     }
+    if let Some(w) = &s.wifi {
+        let old = app.config().wifi;
+        if w.ap_ssid != old.ap_ssid && w.ap_password == old.ap_password && wifi::is_psk(&w.ap_password) {
+            return err(StatusCode::BAD_REQUEST, "access point: enter the password again when changing the name");
+        }
+    }
     let ramp_changed = s.ramp.is_some();
     let r = app.update_config(|c| {
         if let Some(g) = s.guest_read {
@@ -650,9 +656,19 @@ struct LoginReq {
 
 async fn login(State(app): State<AppRef>, Json(r): Json<LoginReq>) -> R {
     let hash = app.config().auth.password_hash;
-    if hash.is_empty() || !verify_password(&r.password, &hash) {
+    let (pw, old) = (r.password.clone(), hash.clone());
+    // slow on purpose, so not on a thread that serves other requests
+    let valid =
+        !hash.is_empty() && tokio::task::spawn_blocking(move || verify_password(&pw, &old)).await.unwrap_or(false);
+    if !valid {
         tokio::time::sleep(Duration::from_millis(800)).await;
         return err(StatusCode::UNAUTHORIZED, "wrong password");
+    }
+    if !hash.starts_with("$argon2")
+        && let Ok(new) = hash_password(&r.password)
+    {
+        // a hash from the boot config: switch to our own, which is faster to check here
+        let _ = app.update_config(|c| c.auth.password_hash = new);
     }
     match new_session_cookie(&app) {
         Some(c) => ([(header::SET_COOKIE, c)], Json(json!({ "ok": true }))).into_response(),

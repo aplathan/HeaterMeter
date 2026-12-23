@@ -253,8 +253,11 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
         }
     }
     if let Some(s) = new("ap_ssid") {
+        let password = app.config().wifi.ap_password;
         if let Err(e) = crate::wifi::validate(&s, "") {
             log.push(format!("ap_ssid: {e}, ignored"));
+        } else if s != wifi.ap_ssid && password == wifi.ap_password && crate::wifi::is_psk(&password) {
+            log.push("ap_ssid: give ap_password too, the stored key belongs to the old name; ignored".into());
         } else if app.update_config(|c| c.wifi.ap_ssid = s.clone()).is_ok() {
             ok("ap_ssid", &mut log, format!("access point name set to {s}"));
         }
@@ -280,8 +283,11 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
     }
 
     if let Some(pw) = new("admin_password") {
-        if pw.chars().count() >= 6 {
-            match crate::http::hash_password(&pw) {
+        let is_hash = crate::http::is_password_hash(&pw);
+        if !is_hash && pw.starts_with("$pbkdf2") {
+            log.push("admin_password: damaged password hash, ignored".into());
+        } else if pw.chars().count() >= 6 {
+            match if is_hash { Ok(pw) } else { crate::http::hash_password(&pw) } {
                 Ok(hash) => {
                     if app.update_config(|c| c.auth.password_hash = hash).is_ok() {
                         let _ = app.storage.auth_clear();

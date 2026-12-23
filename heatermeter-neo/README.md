@@ -77,8 +77,14 @@ Passwords are removed from the file once applied. Other values are only
 applied again when they change. Lines starting with `#` are comments.
 
 To keep your settings for the next card, store them in
-`local/heatermeter.txt` (ignored by git) and run `packaging/prepare-sd.sh`
-after writing the image.
+`local/heatermeter.txt` (ignored by git; start from `packaging/heatermeter.txt`)
+and run `packaging/prepare-sd.sh` after writing the image.
+
+`local/set-secrets.py` fills in the secrets without leaving them readable in
+that file: `admin_password` becomes a salted PBKDF2 hash and `ap_password` a WPA
+key. The device needs the Cloudflare token and the Tailscale key as they are,
+so those go to the macOS Keychain and are written only to the SD card, from
+where the device removes them at the first boot.
 
 **Option 2: the built-in access point.**
 * **When it starts:** if no network is reachable about a minute after boot,

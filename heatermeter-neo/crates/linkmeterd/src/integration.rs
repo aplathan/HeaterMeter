@@ -562,3 +562,28 @@ async fn boot_config_https_and_tailscale() {
     app.update_config(Config::factory_reset).unwrap();
     assert_eq!(app.config().tls.fqdn, "grill.example.com");
 }
+
+/// Hashes in the format of `local/set-secrets.py`.
+#[tokio::test(flavor = "multi_thread")]
+async fn boot_config_accepts_password_hash() {
+    // Python: hashlib.pbkdf2_hmac("sha256", "grillimestari".encode(), b"0123456789abcdef", 1000)
+    let hash = include_str!("../testdata/admin-hash.txt").trim();
+    let (app, addr, dir) = start().await;
+    let file = dir.path().join("heatermeter.txt");
+    std::fs::write(&file, format!("admin_password = {hash}\n")).unwrap();
+    bootconfig::apply_file(&app, &file).await;
+    assert_eq!(app.config().auth.password_hash, hash, "the hash must not be hashed again");
+    let login = |pw: &str| {
+        let body = serde_json::json!({ "password": pw });
+        reqwest::Client::new().post(format!("http://{addr}/api/v2/auth/login")).json(&body).send()
+    };
+    assert_eq!(login("wrong").await.unwrap().status(), 401);
+    assert_eq!(login(hash).await.unwrap().status(), 401, "the hash itself is not a password");
+    assert_eq!(login("grillimestari").await.unwrap().status(), 200);
+    assert!(app.config().auth.password_hash.starts_with("$argon2id$"));
+    assert_eq!(login("grillimestari").await.unwrap().status(), 200);
+    // a truncated hash must not become the password
+    std::fs::write(&file, format!("admin_password = {}\n", &hash[..40])).unwrap();
+    let log = bootconfig::apply_file(&app, &file).await;
+    assert!(log[0].contains("damaged"), "{log:?}");
+}

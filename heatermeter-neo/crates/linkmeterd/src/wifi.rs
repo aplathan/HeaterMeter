@@ -205,12 +205,18 @@ pub async fn lcd_line(app: &AppRef) -> Option<String> {
     if s.connection.is_empty() || s.connection == "--" { None } else { Some(s.connection) }
 }
 
-/// Validate an SSID / WPA passphrase pair.
+/// A ready-made WPA key (64 hex digits) instead of a passphrase. It is derived
+/// from the passphrase and the SSID, so it is only good for that SSID.
+pub fn is_psk(password: &str) -> bool {
+    password.len() == 64 && password.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Validate an SSID / WPA passphrase (or key) pair.
 pub fn validate(ssid: &str, password: &str) -> Result<(), String> {
     if ssid.is_empty() || ssid.len() > 32 {
         return Err("SSID must be 1-32 bytes".into());
     }
-    if !password.is_empty() && !(8..=63).contains(&password.len()) {
+    if !password.is_empty() && !is_psk(password) && !(8..=63).contains(&password.len()) {
         return Err("wifi password must be 8-63 characters".into());
     }
     Ok(())
@@ -473,6 +479,8 @@ mod tests {
     fn validation() {
         assert!(validate("Home", "").is_ok());
         assert!(validate("Home", "short").is_err());
+        assert!(validate("Home", &"0a".repeat(32)).is_ok());
+        assert!(validate("Home", &"xy".repeat(32)).is_err());
         assert!(validate("", "password123").is_err());
         assert!(validate(&"x".repeat(33), "").is_err());
         assert!(is_ap_client("192.168.201.23".parse().unwrap()));

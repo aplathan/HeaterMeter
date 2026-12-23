@@ -208,9 +208,18 @@ pub fn hash_password(pw: &str) -> Result<String, String> {
     a.hash_password(pw.as_bytes(), &salt).map(|h| h.to_string()).map_err(|e| e.to_string())
 }
 
+/// Accepts our own argon2 hashes and the PBKDF2 hashes that
+/// `local/set-secrets.py` makes with nothing but Python's standard library.
 pub fn verify_password(pw: &str, hash: &str) -> bool {
     use argon2::password_hash::{PasswordHash, PasswordVerifier};
-    PasswordHash::new(hash).is_ok_and(|h| argon2::Argon2::default().verify_password(pw.as_bytes(), &h).is_ok())
+    let algorithms: [&dyn PasswordVerifier; 2] = [&argon2::Argon2::default(), &pbkdf2::Pbkdf2];
+    PasswordHash::new(hash).is_ok_and(|h| h.verify_password(&algorithms, pw).is_ok())
+}
+
+/// Is this a password hash we can check, rather than a password?
+pub fn is_password_hash(s: &str) -> bool {
+    (s.starts_with("$pbkdf2-sha256$") || s.starts_with("$argon2id$"))
+        && argon2::password_hash::PasswordHash::new(s).is_ok_and(|h| h.salt.is_some() && h.hash.is_some())
 }
 
 pub fn new_session_cookie(app: &AppRef) -> Option<String> {
