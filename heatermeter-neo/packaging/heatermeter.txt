@@ -42,8 +42,10 @@ hostname = heatermeter
 # Aikavyöhyke / time zone
 timezone = Europe/Helsinki
 
-# Lämpötilayksikkö C tai F / temperature units C or F
-units = C
+# Lämpötilayksikkö C tai F, tyhjä = HeaterMeterin nykyinen. Vaihto muuntaa myös
+# tavoitteen, PID-säädön ja hälytysrajat.
+# temperature units C or F, empty = keep the current one of HeaterMeter
+units =
 
 # --- Varatukiasema / fallback access point -----------------------------------
 # Tukiaseman nimi ja salasana (8–63 merkkiä, tyhjä = avoin verkko)

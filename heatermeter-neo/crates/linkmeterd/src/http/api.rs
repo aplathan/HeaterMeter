@@ -106,8 +106,10 @@ async fn info(State(app): State<AppRef>, h: HeaderMap) -> R {
         "firmware_enabled": cfg.firmware.enabled,
         "wifi_enabled": cfg.wifi.enabled,
         "lidtrack_enabled": cfg.daemon.lidtrack_enabled,
+        "hide_probes": cfg.ui.hide_probes,
         "ramp": cfg.ramp,
         "session": app.storage.current_session(),
+        "recording": app.storage.recording(),
         "time": now(),
     }))
     .into_response()
@@ -162,9 +164,13 @@ pub async fn api_set(app: &AppRef, user: &str, vals: Vec<(String, String)>) -> (
         return (StatusCode::OK, out);
     }
     out.push_str(&format!("User {user} setting {} values...\n", vals.len()));
+    // The setpoint can change the unit and convert the rest: explicit values
+    // in the same request must come after it
+    vals.sort_by_key(|(k, _)| k != "sp");
     for (k, v) in vals {
         let v = if k == "sp" { hm_protocol::normalize_setpoint(&v) } else { v };
-        match app.device.set(&k, &v) {
+        let r = if k == "sp" { app.device.set_setpoint(&v).map(|_| ()) } else { app.device.set(&k, &v) };
+        match r {
             Ok(()) => out.push_str(&format!("{k} to {v} = OK\n")),
             Err(e) => {
                 out.push_str(&format!("{k} to {v} = ERR {e}\n"));

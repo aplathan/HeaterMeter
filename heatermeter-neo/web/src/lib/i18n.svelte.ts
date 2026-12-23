@@ -19,6 +19,10 @@ const fi = {
   disconnected: 'Ei yhteyttä HeaterMeteriin',
   waiting_config: 'Odotetaan HeaterMeterin asetuksia…',
   setpoint: 'Tavoite',
+  chart_time: 'Aika',
+  show_probe: 'Näytä etusivulla ja kaaviossa',
+  reset_zoom: 'Palauta zoomaus',
+  setpoint_unit_help: 'Esim. 225F tai 107C vaihtaa myös yksikön ja muuntaa säädön ja hälytysrajat.',
   pit: 'Savustin',
   output: 'Teho',
   fan: 'Puhallin',
@@ -54,6 +58,11 @@ const fi = {
   download_csv: 'Lataa CSV',
   untitled: 'Nimetön kokkaus',
   confirm_delete: 'Poistetaanko kokkaus pysyvästi?',
+  previous_cook: 'Edellinen kokkaus',
+  recording: 'Tallennetaan',
+  cook_name: 'Kokkauksen nimi',
+  all_cooks: 'Kaikki kokkaukset',
+  saved_auto: 'Kokkaukset tallentuvat muistikortille automaattisesti ja säilyvät, kunnes poistat ne. Uusi alkaa, kun grilli lämpenee.',
   probes: 'Anturit',
   control: 'Ohjaus',
   notifications: 'Ilmoitukset',
@@ -230,6 +239,10 @@ const en: Dict = {
   disconnected: 'No connection to HeaterMeter',
   waiting_config: 'Waiting for HeaterMeter configuration…',
   setpoint: 'Setpoint',
+  chart_time: 'Time',
+  show_probe: 'Show on the front page and chart',
+  reset_zoom: 'Reset zoom',
+  setpoint_unit_help: 'For example 225F or 107C also switches the unit and converts the control and alarm limits.',
   pit: 'Pit',
   output: 'Output',
   fan: 'Fan',
@@ -265,6 +278,11 @@ const en: Dict = {
   download_csv: 'Download CSV',
   untitled: 'Untitled cook',
   confirm_delete: 'Delete this cook permanently?',
+  previous_cook: 'Previous cook',
+  recording: 'Recording',
+  cook_name: 'Name of the cook',
+  all_cooks: 'All cooks',
+  saved_auto: 'Cooks are saved on the memory card automatically and kept until you delete them. A new one starts when the grill heats up.',
   probes: 'Probes',
   control: 'Control',
   notifications: 'Notifications',
@@ -434,6 +452,9 @@ function initialLang(): string {
 }
 
 export const lang = $state({ code: initialLang() })
+
+/** For dates and times: the chosen language, not the browser's */
+export const locale = () => (lang.code === 'fi' ? 'fi-FI' : 'en-GB')
 
 export function t(k: Key): string {
   return dicts[lang.code]?.[k] ?? en[k] ?? k

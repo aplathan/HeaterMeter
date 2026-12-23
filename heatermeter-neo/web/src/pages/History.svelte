@@ -111,6 +111,7 @@
         <li class="muted">{t('no_data')}</li>
       {/each}
     </ul>
+    <p class="muted small">{t('saved_auto')}</p>
     <label class="btn small import" class:busy={importAct.busy}>
       {importAct.busy ? '…' : t('import_rrd')}
       <input type="file" accept=".rrd" multiple disabled={importAct.busy} onchange={(e) => importFiles(e.currentTarget)} />
@@ -137,7 +138,7 @@
           <button class="small ghost" onclick={() => remove(sel)}>{t('delete')}</button>
         </div>
       </div>
-      <Chart bind:this={chart} {history} {names} {unit} height={420} />
+      <Chart bind:this={chart} {history} {names} hide={live.info?.hide_probes ?? []} {unit} height={420} />
     {:else}
       <div class="muted">{t('no_data')}</div>
     {/if}

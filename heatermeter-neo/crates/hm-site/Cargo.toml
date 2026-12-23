@@ -1,0 +1,26 @@
+[package]
+name = "hm-site"
+description = "Public web site for a HeaterMeter: one reader, any number of viewers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+futures-util = "0.3"
+axum = "0.8"
+tower-http = { version = "0.6", features = ["compression-gzip"] }
+rusqlite = { version = "0.37", features = ["bundled", "backup"] }
+rust-embed = { version = "8", features = ["interpolate-folder-path"] }
+mime_guess = "2"
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
+# Not used for connections (the device is read over Tailscale), but in a
+# workspace build reqwest gets linkmeterd's TLS feature and wants a provider
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+
+[dev-dependencies]
+tempfile = "3"

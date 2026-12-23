@@ -399,6 +399,8 @@ impl Default for FirmwareConfig {
 pub struct UiConfig {
     /// Extra CSS injected into the web UI
     pub user_css: String,
+    /// Probes (1-3) left out of the front page and charts; still measured
+    pub hide_probes: Vec<u8>,
 }
 
 impl Config {

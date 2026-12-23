@@ -28,7 +28,7 @@
   async function apply() {
     busy = true
     try {
-      const v = editMode === 'off' ? 'off' : editMode === 'manual' ? `${parseInt(editValue) || 0}%` : `${parseInt(editValue) || 0}`
+      const v = editMode === 'off' ? 'off' : editMode === 'manual' ? `${parseInt(editValue) || 0}%` : editValue.replace(/\s|°/g, '').toUpperCase()
       await setValues({ sp: v })
       editOpen = false
     } finally {
@@ -39,6 +39,9 @@
   async function toggleLid() {
     await setValues({ ld: lid > 0 ? ',,0' : ',,1' })
   }
+
+  // "225" is in the current unit, "225F" also switches to Fahrenheit
+  const valid = $derived(editMode === 'off' || (editMode === 'manual' ? /^\d{1,3}$/ : /^\s*[1-9]\d{1,2}\s*°?\s*[CF]?\s*$/i).test(editValue))
 
   const presets = $derived(unit === '°C' ? [107, 121, 135, 150, 177] : [225, 250, 275, 300, 350])
 </script>
@@ -102,7 +105,8 @@
   {#if editMode !== 'off'}
     <label class="field">
       {editMode === 'manual' ? t('manual_percent') : `${t('setpoint')} (${unit})`}
-      <input type="number" inputmode="numeric" bind:value={editValue} min="0" max={editMode === 'manual' ? 100 : 1000} />
+      <input type="text" autocomplete="off" bind:value={editValue} />
+      {#if editMode === 'auto'}<small class="muted">{t('setpoint_unit_help')}</small>{/if}
     </label>
     {#if editMode === 'auto'}
       <div class="row">
@@ -114,7 +118,7 @@
   {/if}
   {#snippet actions()}
     <button class="ghost" onclick={() => (editOpen = false)}>{t('cancel')}</button>
-    <button class="primary" onclick={apply} disabled={busy}>{t('set')}</button>
+    <button class="primary" onclick={apply} disabled={busy || !valid}>{t('set')}</button>
   {/snippet}
 </Modal>
 

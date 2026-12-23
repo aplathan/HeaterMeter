@@ -1,7 +1,7 @@
 <script lang="ts">
   import { get, post } from '../../lib/api'
   import { live, refreshInfo } from '../../lib/live.svelte'
-  import { t } from '../../lib/i18n.svelte'
+  import { locale, t } from '../../lib/i18n.svelte'
   import { action, daemon, loadSettings, saveSettings } from '../../lib/settings.svelte'
   import { fmtDuration } from '../../lib/format'
   import Noise from '../../components/Noise.svelte'
@@ -142,7 +142,7 @@
   {#if sysAct.msg}<p>{sysAct.msg}</p>{/if}
   {#if peaks}<pre class="log">{peaks}</pre>{/if}
   {#if live.log.length}
-    <div class="log">{live.log.map((l) => `${new Date(l.time * 1000).toLocaleTimeString()} ${l.msg}`).join('\n')}</div>
+    <div class="log">{live.log.map((l) => `${new Date(l.time * 1000).toLocaleTimeString(locale())} ${l.msg}`).join('\n')}</div>
   {/if}
 </section>
 

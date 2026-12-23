@@ -1,5 +1,6 @@
 target/
 *.db
+/web/dist-site/
 *.db-wal
 *.db-shm
 

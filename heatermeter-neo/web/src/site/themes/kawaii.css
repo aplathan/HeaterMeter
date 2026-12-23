@@ -1,0 +1,485 @@
+/* Kawaii: a sheet of stickers on a dotted pastel ground. Thick plum outlines,
+   hard shadows, round type. Colours and shapes come from elixia-etuilija.
+
+   Fonts are served from here (OFL, see /fonts-license.txt) and loaded only
+   when something on the page uses them, so not in the other themes. */
+
+@font-face {
+  font-family: 'Baloo 2';
+  font-weight: 700;
+  font-display: swap;
+  src: url('@fontsource/baloo-2/files/baloo-2-latin-700-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'Baloo 2';
+  font-weight: 800;
+  font-display: swap;
+  src: url('@fontsource/baloo-2/files/baloo-2-latin-800-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'M PLUS Rounded 1c';
+  font-weight: 500;
+  font-display: swap;
+  src: url('@fontsource/m-plus-rounded-1c/files/m-plus-rounded-1c-latin-500-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'M PLUS Rounded 1c';
+  font-weight: 700;
+  font-display: swap;
+  src: url('@fontsource/m-plus-rounded-1c/files/m-plus-rounded-1c-latin-700-normal.woff2') format('woff2');
+}
+
+:root[data-skin='kawaii'] {
+  --bg: #f2dfa6;
+  --dots: #eacf86;
+  --surface: #fffbf5;
+  --card-edge: #f4b6c9;
+  --field: #ffffff;
+  --surface-2: #fceaf0;
+  --surface-3: #ffd9e6;
+  --text: #3a2a3f;
+  /* a little darker than in etuilija (#8c7590), for small text on the cards */
+  --muted: #7a6380;
+  --faint: #7a6380;
+  --line: #3a2a3f;
+  --border: var(--line);
+  --pink: #ff8fb3;
+  --heart: #ff6f9c;
+  --star: #ffc93c;
+  --star-soft: #ffe7a6;
+  --mint: #8fe0c4;
+  --focus: #7a5cff;
+  --danger: #c9304f;
+  --danger-text: #ffffff;
+  --danger-soft: #ffe3ea;
+  --sparkle: #ffffff;
+  /* the pale edge around the characters */
+  --edge: #ffffff;
+  /* always dark: faces, and text on the pastels */
+  --face: #3a2a3f;
+  --accent: var(--pink);
+  --accent-text: var(--face);
+
+  /* Checked for colour blindness and against the card */
+  --c-sp: #7a6380;
+  --c-t0: #bb1869;
+  --c-t1: #6d55d8;
+  --c-t2: #00a480;
+  --c-t3: #d9731a;
+  --c-out: rgba(122, 99, 128, 0.45);
+  --c-out-fill: rgba(122, 99, 128, 0.1);
+  --c-lid: rgba(255, 201, 60, 0.35);
+  --grid: rgba(58, 42, 63, 0.09);
+
+  --radius: 28px;
+  --radius-sm: 18px;
+  --shadow: 0 8px 0 var(--card-edge), 0 24px 44px rgba(90, 50, 70, 0.18);
+  --press: 0 3px 0 var(--line);
+  --font: 'M PLUS Rounded 1c', ui-rounded, 'Arial Rounded MT Bold', system-ui, sans-serif;
+  --display: 'Baloo 2', var(--font);
+  /* room for "100%" in this font */
+  --axis-pct: 52px;
+  background: var(--bg);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-skin='kawaii'] {
+    --bg: #211a2e;
+    --dots: #2b2240;
+    --surface: #2e2542;
+    --card-edge: #120c1c;
+    --field: #251e36;
+    --surface-2: #3a2c4f;
+    --surface-3: #5a3660;
+    --text: #fff1e8;
+    --muted: #c3afcb;
+    --faint: #c3afcb;
+    --line: #f7d9e6;
+    --pink: #ff9ec2;
+    --heart: #ff7aa5;
+    --star: #ffd25e;
+    --star-soft: #6e5a3a;
+    --mint: #7fd8b9;
+    --focus: #b9a2ff;
+    --danger: #ff7c9c;
+    --danger-text: #3a2a3f;
+    --danger-soft: #4a2033;
+    --sparkle: #ffe7a6;
+    --edge: #f7d9e6;
+
+    --c-sp: #c3afcb;
+    --c-t0: #ff6f9f;
+    --c-t1: #8c92ff;
+    --c-t2: #5fe8cc;
+    --c-t3: #f2b83a;
+    --c-out: rgba(195, 175, 203, 0.45);
+    --c-out-fill: rgba(195, 175, 203, 0.12);
+    --c-lid: rgba(255, 210, 94, 0.2);
+    --grid: rgba(247, 217, 230, 0.1);
+    --shadow: 0 8px 0 var(--card-edge), 0 24px 44px rgba(0, 0, 0, 0.45);
+  }
+}
+
+:root[data-skin='kawaii'] {
+  body {
+    background: none;
+    font-weight: 500;
+    line-height: 1.5;
+  }
+  /* A layer of its own: a fixed background jumps when a phone scrolls */
+  body::before {
+    content: '';
+    position: fixed;
+    z-index: -1;
+    inset: -100vh 0;
+    pointer-events: none;
+    background:
+      radial-gradient(var(--dots) 17%, transparent 18%) 0 0 / 40px 40px,
+      radial-gradient(var(--dots) 17%, transparent 18%) 20px 20px / 40px 40px;
+  }
+  h2,
+  h3,
+  legend {
+    font-family: var(--display);
+    font-weight: 800;
+    letter-spacing: 0;
+    line-height: 1.2;
+  }
+  h2 {
+    font-size: 1.4rem;
+  }
+  h3 {
+    font-size: 1.15rem;
+  }
+  legend {
+    font-size: 1.1rem;
+  }
+  .card {
+    border-width: 3px;
+  }
+  main {
+    gap: 24px;
+  }
+  main > .card > .facts {
+    margin: 10px 0 14px;
+  }
+
+  /* ------------------------------------------------------------- controls */
+  button,
+  .btn,
+  header nav a {
+    min-height: 40px;
+    padding: 4px 16px;
+    background: var(--surface);
+    color: var(--text);
+    border: 2.5px solid var(--line);
+    border-radius: 999px;
+    box-shadow: var(--press);
+    font: 700 0.95rem/1.2 var(--display);
+    transition:
+      transform 0.1s,
+      box-shadow 0.1s,
+      background-color 0.2s;
+  }
+  button:active:not(:disabled),
+  .btn:active,
+  header nav a:active {
+    transform: translateY(2px);
+    box-shadow: 0 1px 0 var(--line);
+  }
+  .seg button.sel,
+  header nav a.active {
+    background: var(--star);
+    color: var(--face);
+    border-color: var(--line);
+  }
+  button.primary {
+    min-height: 50px;
+    padding: 0 26px;
+    background: var(--pink);
+    color: var(--face);
+    border: 3px solid var(--line);
+    box-shadow: 0 5px 0 var(--line);
+    font-size: 1.1rem;
+    font-weight: 800;
+  }
+  button.primary:active:not(:disabled) {
+    transform: translateY(4px);
+  }
+  button.danger {
+    background: var(--danger-soft);
+    border-color: var(--danger);
+    color: var(--text);
+    box-shadow: 0 3px 0 var(--danger);
+  }
+  @media (hover: hover) {
+    button:hover:not(:disabled, .sel, .primary, .danger),
+    .btn:hover,
+    header nav a:hover:not(.active) {
+      background: var(--surface-3);
+      color: var(--text);
+    }
+    button.primary:hover:not(:disabled) {
+      background: var(--heart);
+    }
+  }
+  input,
+  textarea {
+    background: var(--field);
+    border: 2.5px solid var(--line);
+    padding: 10px 14px;
+    font-weight: 500;
+  }
+  /* the browser makes date and time fields taller than the others */
+  input:not([type='checkbox'], [type='radio']) {
+    height: 48px;
+  }
+  fieldset .banner {
+    margin: 12px 0;
+  }
+  textarea {
+    font-family: var(--font);
+    font-size: 1rem;
+  }
+  input::placeholder {
+    color: var(--muted);
+    opacity: 1;
+  }
+  label.field {
+    color: var(--text);
+    font-size: 0.88rem;
+    font-weight: 700;
+  }
+  label.check {
+    min-height: 44px;
+    padding: 4px 16px 4px 12px;
+    background: var(--surface);
+    border: 2.5px solid var(--line);
+    border-radius: 999px;
+    box-shadow: var(--press);
+    font-weight: 700;
+  }
+  label.check:has(:checked) {
+    background: var(--surface-3);
+  }
+  :is(a, button, input, textarea):focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+    border-color: var(--line);
+  }
+  /* bare inputs would show it on every click otherwise */
+  :is(input, textarea):focus {
+    border-color: var(--line);
+  }
+
+  .chip {
+    padding: 3px 12px;
+    background: var(--surface-2);
+    border: 2px solid var(--line);
+    color: var(--text);
+    font-size: 0.85rem;
+    font-weight: 700;
+  }
+  .chip.lid {
+    background: var(--star);
+    color: var(--face);
+  }
+  .chip.ring {
+    background: var(--danger);
+    border-color: var(--line);
+    color: var(--danger-text);
+  }
+  .banner {
+    background: var(--surface-2);
+    border: 2.5px solid var(--line);
+    font-weight: 700;
+  }
+  .banner.warn {
+    background: var(--danger-soft);
+    border-color: var(--danger);
+  }
+
+  /* --------------------------------------------------------------- header */
+  header {
+    padding-top: 10px;
+    padding-bottom: 8px;
+  }
+  /* the words in the bubble change: keep the links in place */
+  header nav {
+    margin-left: auto;
+  }
+  header nav a {
+    display: inline-flex;
+    align-items: center;
+  }
+  .tools {
+    margin-left: 0;
+    gap: 8px;
+  }
+  .tools button {
+    min-width: 44px;
+    padding: 4px 8px;
+  }
+
+  /* ---------------------------------------------------------- live values */
+  .now {
+    gap: 24px 16px;
+  }
+  .now .card {
+    border-top: 3px solid var(--line);
+    /* a soft shadow would fall on the card beside */
+    box-shadow: 0 8px 0 var(--card-edge);
+  }
+  .now .card:has(.chip.ring) {
+    background: var(--danger-soft);
+    border-color: var(--danger);
+  }
+  .now h2,
+  .now h3 {
+    font-size: 1.2rem;
+  }
+  /* the same colour as the line on the chart */
+  .now h2::before,
+  .now h3::before {
+    content: '';
+    display: inline-block;
+    margin-right: 8px;
+    vertical-align: -2px;
+    width: 16px;
+    height: 16px;
+    background: var(--pc, var(--c-t0));
+    border: 2.5px solid var(--line);
+    border-radius: 50%;
+  }
+  .pit {
+    background: var(--surface);
+  }
+  .big,
+  .mid {
+    font-family: var(--display);
+    font-weight: 800;
+    letter-spacing: -0.02em;
+  }
+  .big {
+    font-size: 3.3rem;
+    line-height: 1.1;
+  }
+  .mid {
+    font-size: 2.2rem;
+    line-height: 1.15;
+  }
+  /* small text straight on the coloured ground */
+  .strip :is(.goal, .line) {
+    color: var(--text);
+  }
+  /* The values are old: no colours, and an outline that is not whole */
+  .stale {
+    opacity: 1;
+  }
+  .stale .card {
+    border-style: dashed;
+    border-color: var(--muted);
+    box-shadow: none;
+  }
+  .stale h2::before,
+  .stale h3::before {
+    background: var(--muted);
+  }
+  .stale .num {
+    color: var(--muted);
+  }
+
+  li a {
+    border-top: 2px dashed var(--line);
+  }
+  li:first-child a {
+    border-top: 0;
+  }
+  .marks button {
+    min-width: 40px;
+    padding: 4px;
+    border-color: transparent;
+    background: none;
+    box-shadow: none;
+  }
+  .actions,
+  .quick {
+    gap: 12px 10px;
+  }
+  .uplot {
+    font-family: var(--font);
+  }
+  .u-legend th {
+    font-weight: 700;
+    text-transform: none;
+    letter-spacing: 0;
+  }
+  .u-legend td {
+    font-weight: 700;
+  }
+  .u-legend :is(th, td) {
+    border: 0;
+  }
+
+  @media (max-width: 559px) {
+    header {
+      flex-wrap: wrap;
+      gap: 6px;
+      padding: 8px 6px 4px;
+    }
+    header nav {
+      gap: 6px;
+      margin-left: 0;
+    }
+    .tools {
+      gap: 6px;
+      margin-left: auto;
+    }
+    header nav a {
+      padding: 4px 10px;
+    }
+    header > .chip {
+      order: 1;
+    }
+    .card-head {
+      flex-direction: column;
+      align-items: flex-start;
+    }
+    .card-head button {
+      padding: 4px 11px;
+    }
+  }
+}
+
+/* A phone held upright: the readings are one line above the chart, with
+   less room around everything */
+@media (max-width: 559px) {
+  :root[data-skin='kawaii'] {
+    main {
+      gap: 12px;
+    }
+    .cook {
+      border-radius: 22px;
+    }
+    .turn button {
+      min-height: 0;
+      padding: 0 8px;
+      border: 0;
+      box-shadow: none;
+    }
+  }
+}
+
+@media (orientation: landscape) and (max-height: 500px) and (min-width: 560px) {
+  :root[data-skin='kawaii'] {
+    main {
+      gap: 4px;
+    }
+    .cook {
+      border-radius: 22px;
+    }
+    .line .chip {
+      padding-block: 0;
+    }
+  }
+}

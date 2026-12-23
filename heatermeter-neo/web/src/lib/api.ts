@@ -46,8 +46,12 @@ export interface Info {
   firmware_enabled: boolean
   wifi_enabled: boolean
   lidtrack_enabled: boolean
+  /** Probes left out of the front page and charts */
+  hide_probes: number[]
   ramp: RampParams
+  /** The cook being recorded, or else the latest one */
   session: number | null
+  recording: boolean
   time: number
 }
 
@@ -112,7 +116,7 @@ export interface Settings {
     password: string
     from_address: string
   }
-  ui: { user_css: string }
+  ui: { user_css: string; hide_probes: number[] }
   wifi: { enabled: boolean; interface: string; fallback_ap: boolean; ap_ssid: string; ap_password: string }
 }
 

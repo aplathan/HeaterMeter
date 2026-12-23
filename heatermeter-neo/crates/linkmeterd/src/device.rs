@@ -4,7 +4,7 @@
 use crate::app::now;
 use crate::storage::Storage;
 use hm_protocol::Command;
-use lm_core::{AlarmEvent, Core, Effect, LogLevel, Settings, plugins::RampParams};
+use lm_core::{AlarmEvent, Core, Effect, LogLevel, Sample, Settings, plugins::RampParams};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -53,6 +53,7 @@ pub struct Device {
     storage: Storage,
     connected: AtomicBool,
     port: Mutex<Option<String>>,
+    started: std::time::Instant,
 }
 
 pub struct DeviceTasks {
@@ -79,6 +80,7 @@ impl Device {
             storage,
             connected: AtomicBool::new(false),
             port: Mutex::new(None),
+            started: std::time::Instant::now(),
         });
         (dev, DeviceTasks { cmd_rx, control_rx })
     }
@@ -111,7 +113,7 @@ impl Device {
                 Effect::Broadcast { name, data } => {
                     let _ = self.events.send(Event { name, data: data.into() });
                 }
-                Effect::Sample(s) => self.storage.add(s),
+                Effect::Sample(s) => self.record(s),
                 Effect::AlarmStart(a) => {
                     let _ = self.sys_tx.send(SysEvent::Alarm(a));
                 }
@@ -139,6 +141,19 @@ impl Device {
                 },
             }
         }
+    }
+
+    /// Pass a sample to the history, with what it needs to tell cooks apart.
+    fn record(&self, s: Sample) {
+        let celsius = self.read(|c| c.config().and_then(|m| m.get("u")).map(|v| v.as_str() == "C")).unwrap_or(false);
+        // Pit and food probes; the ambient probe says nothing about the fire
+        let lit = if celsius { 45.0 } else { 113.0 };
+        let hot = s.temps[..3].iter().flatten().any(|t| *t >= lit);
+        // Without network time the clock is as good as it gets after a while
+        let clock_ok = self.started.elapsed() > Duration::from_secs(180)
+            || !std::path::Path::new("/run/systemd/timesync").exists()
+            || std::path::Path::new("/run/systemd/timesync/synchronized").exists();
+        self.storage.record(s, hot, clock_ok, std::time::Instant::now());
     }
 
     // ------------------------------------------------------------ API
@@ -169,6 +184,42 @@ impl Device {
             Ok(fx) => (Ok(()), fx),
             Err(e) => (Err(e), Vec::new()),
         })
+    }
+
+    /// Set the setpoint. With a unit (`225F`) that differs from the current one
+    /// everything else that is in degrees is converted too: HeaterMeter only
+    /// changes the unit, and PID gains or alarm limits left in the old one
+    /// would control and alarm wrongly. Returns true if the unit changed.
+    pub fn set_setpoint(&self, value: &str) -> Result<bool, String> {
+        let map = self.read(|c| c.config_map());
+        let to = value.chars().last().filter(|c| matches!(c, 'C' | 'F'));
+        let from = map.get("u").map(|v| v.as_str());
+        let Some(to) = to.filter(|t| from.is_some_and(|f| f != t.to_string())) else {
+            return self.set("sp", value).map(|()| false);
+        };
+        let num = |k: String| map.get(&k).and_then(|v| v.as_str().parse::<f64>().ok());
+        let scale = if to == 'C' { 5.0 / 9.0 } else { 9.0 / 5.0 };
+        let temp = |v: f64| if to == 'C' { hm_protocol::f_to_c(v) } else { hm_protocol::c_to_f(v) };
+        self.set("sp", value)?;
+        for k in ["pidp", "pidi", "pidd"] {
+            if let Some(v) = num(k.into()) {
+                // percent per degree
+                self.set(k, &((v / scale * 1e6).round() / 1e6).to_string())?;
+            }
+        }
+        // A negative limit is a disabled one; empty = leave as it is
+        let limit =
+            |k: String| num(k).filter(|v| *v != 0.0).map(|v| (temp(v.abs()).round().max(1.0) * v.signum()).to_string());
+        let al: Vec<_> = (0..4)
+            .flat_map(|i| [format!("pall{i}"), format!("palh{i}")])
+            .map(|k| limit(k).unwrap_or_default())
+            .collect();
+        self.set("al", &al.join(","))?;
+        let po: Vec<_> = (0..4)
+            .map(|i| num(format!("po{i}")).map(|v| ((v * scale).round() as i64).to_string()).unwrap_or_default())
+            .collect();
+        self.set("po", &po.join(","))?;
+        Ok(true)
     }
 
     pub fn reboot(&self) {

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/hm-protocol", "crates/lm-core", "crates/hm-sim", "crates/linkmeterd"]
+members = ["crates/hm-protocol", "crates/lm-core", "crates/hm-sim", "crates/linkmeterd", "crates/hm-site"]
 
 [workspace.package]
 version = "0.1.0"

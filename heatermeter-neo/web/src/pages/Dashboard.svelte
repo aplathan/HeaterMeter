@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { get, type History } from '../lib/api'
-  import { live, units } from '../lib/live.svelte'
-  import { fmtDateTime, unitSymbol } from '../lib/format'
+  import { get, post, send, type History, type Session } from '../lib/api'
+  import { live, refreshInfo, units } from '../lib/live.svelte'
+  import { fmtDateTime, fmtDuration, unitSymbol } from '../lib/format'
   import { t } from '../lib/i18n.svelte'
+  import { link } from '../lib/router.svelte'
   import PitCard from '../components/PitCard.svelte'
   import ProbeCard from '../components/ProbeCard.svelte'
   import Chart from '../components/Chart.svelte'
@@ -19,7 +20,8 @@
   let chart: Chart | undefined = $state()
   let range = $state(loadRange())
   let history = $state<History | null>(null)
-  let loadedSession = $state<number | null | undefined>(undefined)
+  let loaded = ''
+  let cook = $state<Session | null>(null)
 
   function loadRange(): number {
     try {
@@ -42,6 +44,12 @@
 
   async function load() {
     try {
+      const id = live.info?.session
+      cook = (await get<Session[]>('/sessions')).find((s) => s.id === id) ?? null
+    } catch {
+      cook = null
+    }
+    try {
       history = await get<History>('/sessions/current/history?points=2500')
     } catch {
       history = { step: 1, time: [], sp: [], t0: [], t1: [], t2: [], t3: [], out: [], fan: [], servo: [] }
@@ -49,19 +57,38 @@
   }
 
   // Reload history when the current session changes (new cook, reconnect)
+  // and when recording starts or stops
   $effect(() => {
-    const s = live.info?.session
-    if (s !== loadedSession) {
-      loadedSession = s
+    const key = `${live.info?.session} ${live.info?.recording}`
+    if (live.info && key !== loaded) {
+      loaded = key
       void load()
     }
   })
+
+  async function newCook() {
+    await post('/sessions/new')
+    // it starts with the next measurement
+    setTimeout(refreshInfo, 1500)
+  }
+
+  async function rename() {
+    if (!cook) return
+    const name = prompt(t('cook_name'), cook.name)
+    if (name === null) return
+    await send('PATCH', `/sessions/${cook.id}`, { name })
+    await load()
+  }
+
+  const recording = $derived(live.info?.recording ?? false)
 
   const unit = $derived(unitSymbol(units()))
   const status = $derived(live.status)
   const names = $derived((status?.temps ?? []).map((p) => p.n))
   const now = $derived(status?.time ?? Date.now() / 1000)
-  const food = $derived((status?.temps ?? []).slice(1).map((p, i) => ({ p, i: i + 1 })))
+  const hide = $derived(live.info?.hide_probes ?? [])
+  // one whose alarm is ringing is shown anyway
+  const food = $derived((status?.temps ?? []).slice(1).map((p, i) => ({ p, i: i + 1 })).filter((x) => !hide.includes(x.i) || x.p.a.r))
 </script>
 
 <div class="layout">
@@ -69,22 +96,39 @@
     <PitCard {status} {unit} lidtrack={live.info?.lidtrack_enabled ?? false} />
     <div class="probes">
       {#each food as { p, i } (i)}
-        <ProbeCard probe={p} index={i} {unit} {now} color={COLORS[i]} noise={status?.adc?.[5 - i] ?? null} />
+        <ProbeCard probe={p} index={i} {unit} {now} color={COLORS[i]} set={status?.set ?? null} noise={status?.adc?.[5 - i] ?? null} />
       {/each}
     </div>
   </div>
 
   <section class="card">
     <div class="card-head">
-      <h2>{t('history')}</h2>
+      <div>
+        <h2>
+          {cook ? cook.name || t('untitled') : t('history')}
+          {#if cook}<span class="chip" class:on={recording}>{recording ? t('recording') : t('previous_cook')}</span>{/if}
+        </h2>
+        {#if cook}
+          <div class="muted small">
+            {fmtDateTime(cook.started)}{recording ? '' : ` · ${fmtDuration(cook.last - cook.started)}`}
+          </div>
+        {/if}
+      </div>
       <div class="seg">
-        {#each RANGES as [k, s] (k)}
-          <button class="small" class:sel={range === s} onclick={() => setRange(s)}>{t(k as 'range_1h')}</button>
-        {/each}
+        {#if recording}
+          {#each RANGES as [k, s] (k)}
+            <button class="small" class:sel={range === s} onclick={() => setRange(s)}>{t(k as 'range_1h')}</button>
+          {/each}
+        {/if}
         <button class="small" onclick={() => chart?.savePng(`HeaterMeter ${fmtDateTime(now)}`)}>{t('save_png')}</button>
       </div>
     </div>
-    <Chart bind:this={chart} {history} {names} {unit} {status} tick={live.tick} window={range} />
+    <Chart bind:this={chart} {history} {names} {hide} {unit} status={recording ? status : null} tick={live.tick} window={recording ? range : 0} />
+    <div class="row actions">
+      <button class="small primary" onclick={newCook}>＋ {t('new_session')}</button>
+      {#if cook}<button class="small" onclick={rename}>{t('rename')}</button>{/if}
+      <a class="btn small" href="/history" use:link>{t('all_cooks')}</a>
+    </div>
   </section>
 
   {#if live.pidint}
@@ -98,6 +142,13 @@
 </div>
 
 <style>
+  .actions {
+    margin-top: 12px;
+    flex-wrap: wrap;
+  }
+  .small {
+    font-size: 0.82rem;
+  }
   .layout {
     display: flex;
     flex-direction: column;

@@ -1,7 +1,8 @@
 <script lang="ts">
   import type { ProbeStatus } from '../lib/api'
   import { setValues } from '../lib/api'
-  import { eta, fmtTemp, fmtTime } from '../lib/format'
+  import { fmtTemp } from '../lib/format'
+  import { ready, readyText } from '../lib/ready'
   import { t } from '../lib/i18n.svelte'
   import { link } from '../lib/router.svelte'
   import Modal from './Modal.svelte'
@@ -13,14 +14,19 @@
     now,
     color,
     noise = null,
-  }: { probe: ProbeStatus; index: number; unit: string; now: number; color: string; noise?: number | null } = $props()
+    set = null,
+  }: { probe: ProbeStatus; index: number; unit: string; now: number; color: string; noise?: number | null; set?: number | null } = $props()
 
   const lo = $derived(probe.a.l)
   const hi = $derived(probe.a.h)
   const loOn = $derived(lo !== null && lo > 0)
   const hiOn = $derived(hi !== null && hi > 0)
-  const done = $derived(hiOn ? eta(probe.c, hi, probe.dph, now) : null)
+  const done = $derived(hiOn ? ready(celsius(probe.c), celsius(hi), (probe.dph ?? 0) / (unit === '°F' ? 1.8 : 1), celsius(set), now) : null)
   const rf = $derived(probe.rf)
+
+  function celsius(v: number | null): number | null {
+    return v !== null && unit === '°F' ? (v - 32) / 1.8 : v
+  }
 
   let open = $state(false)
   let eLo = $state('')
@@ -75,7 +81,7 @@
       </span>
     {/if}
     {#if done}
-      <span>{t('eta')} <strong class="num">{fmtTime(done)}</strong></span>
+      <span>{t('eta')} <strong class="num">{readyText(done)}</strong></span>
     {/if}
   </div>
   <button class="alarms" onclick={edit} title={t('alarms')}>

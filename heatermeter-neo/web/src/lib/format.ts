@@ -1,5 +1,7 @@
 // Formatting helpers.
 
+import { locale } from './i18n.svelte'
+
 export function fmtTemp(v: number | null | undefined, digits = 1): string {
   if (v === null || v === undefined || Number.isNaN(v)) return '–'
   return v.toFixed(digits)
@@ -18,11 +20,11 @@ export function convertTemp(v: number, to: string): number {
 }
 
 export function fmtTime(ts: number): string {
-  return new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return new Date(ts * 1000).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })
 }
 
 export function fmtDateTime(ts: number): string {
-  return new Date(ts * 1000).toLocaleString([], {
+  return new Date(ts * 1000).toLocaleString(locale(), {
     year: 'numeric',
     month: 'short',
     day: 'numeric',
@@ -38,14 +40,6 @@ export function fmtDuration(secs: number): string {
   if (h > 24) return `${Math.floor(h / 24)} d ${h % 24} h`
   if (h > 0) return `${h} h ${m.toString().padStart(2, '0')} min`
   return `${m} min`
-}
-
-/** Estimated time (unix seconds) a probe rising at `dph` reaches `target`. */
-export function eta(current: number | null, target: number | null, dph: number | undefined, now: number): number | null {
-  if (current === null || target === null || !dph || dph <= 0.5 || target <= current) return null
-  const hours = (target - current) / dph
-  if (hours > 48) return null
-  return now + hours * 3600
 }
 
 /** Number parse helper for config values. */

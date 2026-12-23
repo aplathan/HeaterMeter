@@ -1,7 +1,8 @@
 <script lang="ts">
-  import { live } from '../../lib/live.svelte'
+  import { send } from '../../lib/api'
+  import { live, refreshInfo } from '../../lib/live.svelte'
   import { t } from '../../lib/i18n.svelte'
-  import { action, cfg, followConfig, saveDevice } from '../../lib/settings.svelte'
+  import { action, cfg, daemon, followConfig, loadSettings, saveDevice } from '../../lib/settings.svelte'
   import SaveBar from '../../components/SaveBar.svelte'
 
   // Steinhart-Hart presets from the original LinkMeter conf.htm
@@ -92,6 +93,24 @@
     })
   }
 
+  const hidden = $derived(live.info?.hide_probes ?? [])
+
+  /** Saved at once: it is about this page only, not a HeaterMeter setting */
+  async function show(i: number, box: HTMLInputElement) {
+    const on = box.checked
+    await act.run(async () => {
+      try {
+        const ui = { user_css: daemon.settings?.ui.user_css ?? '', hide_probes: on ? hidden.filter((x) => x !== i) : [...hidden, i] }
+        await send('PATCH', '/settings', { ui })
+      } catch (e) {
+        box.checked = !on
+        throw e
+      }
+      await Promise.all([refreshInfo(), loadSettings()])
+      return t('saved')
+    })
+  }
+
   const presetOf = (p: Probe) =>
     PRESETS.find((x) => {
       const [a, b, c] = x.stein.split(',').map(Number)
@@ -132,6 +151,9 @@
         </label>
       {/if}
     </div>
+    {#if i > 0}
+      <label class="check"><input type="checkbox" checked={!hidden.includes(i)} disabled={!daemon.settings} onchange={(e) => show(i, e.currentTarget)} /> {t('show_probe')}</label>
+    {/if}
     {#if p.type === '1' || p.type === '2'}
       <details open={i === 0}>
         <summary>{t('coefficients')}</summary>

@@ -1,0 +1,73 @@
+# HeaterMeter web site: the grill's temperatures live and past cooks, for any
+# number of viewers. The device itself is a tiny Raspberry Pi at home; this
+# reads it over ONE connection through the host's Tailscale and never writes
+# to it, so no password or API key of the device is stored here.
+#
+# TWO routers on purpose:
+#   hm-web    PUBLIC, port 8080. That port has no function that changes
+#             anything and never shows hidden cooks or notes.
+#   hm-admin  /hallinta, port 8081, behind tinyauth-plathan. The app has NO
+#             login of its own on 8081: this router must always carry both
+#             middlewares, and no other router may point at hm-admin.
+#
+# src/ is a git clone of github.com/aplathan/HeaterMeter. Update:
+#   git -C src pull && ./maintenance.sh && docker compose up -d --build
+name: heatermeter
+
+services:
+  site:
+    build:
+      context: ./src/heatermeter-neo
+      dockerfile: crates/hm-site/Dockerfile
+    image: hm-site:latest
+    restart: unless-stopped
+    env_file: .env
+    volumes:
+      - site-data:/data
+    networks: [proxy]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "/hm-site", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: "proxy"
+      traefik.http.middlewares.hm-redirect.redirectscheme.scheme: "https"
+      traefik.http.routers.hm-insecure.rule: "Host(`${FQDN_HM}`)"
+      traefik.http.routers.hm-insecure.entrypoints: "web"
+      traefik.http.routers.hm-insecure.middlewares: "hm-redirect"
+      traefik.http.routers.hm-insecure.service: "hm-web"
+
+      traefik.http.services.hm-web.loadbalancer.server.port: "8080"
+      traefik.http.routers.hm-web.rule: "Host(`${FQDN_HM}`)"
+      traefik.http.routers.hm-web.entrypoints: "websecure"
+      traefik.http.routers.hm-web.tls.certresolver: "le"
+      traefik.http.routers.hm-web.service: "hm-web"
+
+      traefik.http.services.hm-admin.loadbalancer.server.port: "8081"
+      traefik.http.routers.hm-admin.rule: "Host(`${FQDN_HM}`) && (Path(`/hallinta`) || PathPrefix(`/hallinta/`))"
+      traefik.http.routers.hm-admin.entrypoints: "websecure"
+      traefik.http.routers.hm-admin.tls.certresolver: "le"
+      traefik.http.routers.hm-admin.middlewares: "tinyauth-plathan,hm-key"
+      # The app refuses admin requests without this key, so a neighbour on the
+      # proxy network cannot reach 8081 past the login.
+      traefik.http.middlewares.hm-key.headers.customrequestheaders.X-Hm-Key: "${HM_ADMIN_KEY}"
+      traefik.http.routers.hm-admin.service: "hm-admin"
+
+networks:
+  proxy:
+    external: true
+
+volumes:
+  site-data:

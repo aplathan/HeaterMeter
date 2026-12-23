@@ -137,7 +137,7 @@ async fn apply_units(app: AppRef, units: char, raw: String) {
                 }
                 None => units.to_string(),
             };
-            let _ = app.device.set("sp", &value);
+            let _ = app.device.set_setpoint(&value);
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }

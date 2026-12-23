@@ -312,13 +312,16 @@ async fn saving_one_section_keeps_the_others() {
     .unwrap();
     let r = reqwest::Client::new()
         .patch(format!("http://{addr}/api/v2/settings"))
-        .json(&serde_json::json!({ "ui": { "user_css": "body{}" }, "guest_read": true }))
+        .json(&serde_json::json!({ "ui": { "user_css": "body{}", "hide_probes": [3] }, "guest_read": true }))
         .send()
         .await
         .unwrap();
     assert_eq!(r.status(), 200);
     let cfg = app.config();
     assert_eq!(cfg.ui.user_css, "body{}");
+    let info: serde_json::Value =
+        reqwest::get(format!("http://{addr}/api/v2/info")).await.unwrap().json().await.unwrap();
+    assert_eq!(info["hide_probes"], serde_json::json!([3]));
     assert!(!cfg.ramp.enabled);
     assert_eq!(cfg.smtp.password, "hunter2");
 }
@@ -330,11 +333,27 @@ async fn boot_config_units_applied_once() {
     let (app, _addr, dir) = start().await;
     wait_for("handshake", || app.device.read(|c| c.config_complete())).await;
     let file = dir.path().join("heatermeter.txt");
+    app.device.set("al", "-40,-200,-40,165,0,0,0,0").unwrap();
+    app.device.set("pidi", "0.02").unwrap();
+    let cfg = |k: &str| app.device.read(|c| c.config_map().get(k).map(|v| v.as_str())).unwrap_or_default();
+    wait_for("alarm set", || cfg("palh1") == "165" && cfg("pidi") == "0.02").await;
+    let pidp: f64 = cfg("pidp").parse().unwrap();
     std::fs::write(&file, "units = c\n").unwrap();
     bootconfig::apply_file(&app, &file).await;
     let units = || app.device.read(|c| c.config_map().get("u").map(|v| v.as_str()));
     wait_for("Celsius", || units().as_deref() == Some("C")).await;
     wait_for("converted setpoint", || app.device.read(|c| c.status.set.clone()) == "107").await;
+    // the alarm limits and PID gains follow
+    wait_for("alarm in Celsius", || cfg("palh1") == "74" && cfg("pidi") == "0.036").await;
+    assert_eq!(cfg("palh0"), "-93", "stays disabled");
+    assert!((cfg("pidp").parse::<f64>().unwrap() - pidp * 1.8).abs() < 0.01);
+    // and come back, also when typed as "225F" (before other values of the request)
+    let vals = vec![("pidd".to_string(), "6".to_string()), ("sp".to_string(), "225f".to_string())];
+    http::api::api_set(&app, "test", vals).await;
+    wait_for("Fahrenheit", || cfg("palh1") == "165" && cfg("pidi") == "0.02" && cfg("pidd") == "6").await;
+    assert_eq!((cfg("u"), cfg("palh0")), ("F".into(), "-199".into()));
+    app.device.set_setpoint("107C").unwrap();
+    wait_for("Celsius again", || cfg("palh1") == "74").await;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     let log = bootconfig::apply_file(&app, &file).await;
     assert!(log.is_empty(), "applied again: {log:?}");

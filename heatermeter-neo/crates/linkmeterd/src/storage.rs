@@ -3,12 +3,26 @@
 //! Samples (1 Hz) are grouped into *sessions* (cooks). Writes are buffered
 //! and flushed in a single transaction once a minute to spare the SD
 //! card. Downsampling happens at query time.
+//!
+//! Recording follows the grill: a cook starts when a probe gets hot (or the
+//! user starts one) and ends after an hour of cold probes. In between nothing
+//! is written and the previous cook stays the one that is shown, also after
+//! a power cycle. Cooks are only ever deleted by the user.
 
 use lm_core::Sample;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
+use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Samples kept from before the grill got hot, so the curve shows the lighting
+const PREROLL: usize = 30 * 60;
+/// A cook ends when the probes have been cold this long
+const COOLED: Duration = Duration::from_secs(3600);
+/// This many cold samples after a start mean that the fire was out
+const COLD_START: u32 = 30;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct SessionInfo {
@@ -86,6 +100,16 @@ struct Inner {
     pending: Vec<Sample>,
     gap_secs: i64,
     config_snapshot: Option<String>,
+    /// Samples are being stored; otherwise they only pass through `preroll`
+    recording: bool,
+    /// The user asked for a new cook: start at the next sample, hot or not
+    start_now: bool,
+    /// Started by the user and not hot yet (cold smoking): do not stop
+    manual: bool,
+    preroll: VecDeque<Sample>,
+    cold: u32,
+    last_hot: Option<Instant>,
+    prev: Option<(i64, Instant)>,
 }
 
 #[derive(Clone)]
@@ -144,6 +168,13 @@ impl Storage {
                 pending: Vec::new(),
                 gap_secs: i64::from(gap_hours.max(1)) * 3600,
                 config_snapshot: None,
+                recording: false,
+                start_now: false,
+                manual: false,
+                preroll: VecDeque::new(),
+                cold: 0,
+                last_hot: None,
+                prev: None,
             })),
         })
     }
@@ -157,36 +188,72 @@ impl Storage {
         self.lock().config_snapshot = Some(json);
     }
 
-    /// Queue a sample. Starts a new session if there was a long gap or the
-    /// clock jumped backwards.
-    pub fn add(&self, s: Sample) {
+    /// Take a live sample: store it during a cook, else just remember it.
+    /// `hot` = a probe is above grill-is-lit temperature, `clock_ok` = the
+    /// system time can be trusted (a Pi has no clock of its own).
+    pub fn record(&self, s: Sample, hot: bool, clock_ok: bool, at: Instant) {
         let mut g = self.lock();
-        let gap = g.gap_secs;
-        let new_session = match g.current {
-            None => true,
-            Some(_) if g.resumed => false,
-            Some(_) => s.time - g.current_last > gap || s.time < g.current_last - 60,
-        };
-        g.resumed = false;
-        if new_session {
+        // The time was corrected: move what is not stored yet along with it
+        if let Some((t, i)) = g.prev {
+            let shift = (s.time - t) - at.saturating_duration_since(i).as_secs() as i64;
+            if shift.abs() > 30 {
+                g.preroll.iter_mut().for_each(|p| p.time += shift);
+            }
+        }
+        g.prev = Some((s.time, at));
+        if hot {
+            g.last_hot = Some(at);
+            g.manual = false;
+        }
+
+        if g.recording {
+            let cooled = g.last_hot.is_none_or(|t| at.saturating_duration_since(t) > COOLED);
+            if g.manual || g.start_now || g.resumed || !cooled {
+                g.start_now = false;
+                return add_locked(&mut g, s);
+            }
             if let Err(e) = flush_locked(&mut g) {
                 tracing::error!("flush failed: {e}");
             }
-            let snapshot = g.config_snapshot.clone();
-            match g.conn.execute(
-                "INSERT INTO sessions(name, started, last, config) VALUES ('', ?1, ?1, ?2)",
-                params![s.time, snapshot],
-            ) {
-                Ok(_) => {
-                    let id = g.conn.last_insert_rowid();
-                    tracing::info!("started history session {id}");
-                    g.current = Some(id);
-                }
-                Err(e) => tracing::error!("cannot create session: {e}"),
-            }
+            tracing::info!("the grill is cold, recording stopped");
+            g.recording = false;
+            g.cold = COLD_START;
         }
-        g.current_last = s.time;
-        g.pending.push(s);
+
+        g.cold = if hot { g.cold } else { g.cold.saturating_add(1) };
+        g.preroll.push_back(s);
+        if g.preroll.len() > PREROLL {
+            g.preroll.pop_front();
+        }
+        let asked = g.start_now || g.resumed;
+        if !asked && !(hot && clock_ok) {
+            return;
+        }
+        // Lit from cold is a new cook. Hot from the start is a cook that was
+        // interrupted by a restart or a power cut.
+        if g.start_now || (!g.resumed && g.cold >= COLD_START) {
+            g.current = None;
+        }
+        g.manual = asked && !hot;
+        g.start_now = false;
+        let mut queued = std::mem::take(&mut g.preroll);
+        if asked {
+            queued.drain(..queued.len() - 1);
+        }
+        for q in queued {
+            add_locked(&mut g, q);
+        }
+    }
+
+    /// Whether a cook is being recorded right now.
+    pub fn recording(&self) -> bool {
+        self.lock().recording
+    }
+
+    /// Queue a sample whatever its temperature.
+    #[cfg(test)]
+    pub fn add(&self, s: Sample) {
+        add_locked(&mut self.lock(), s);
     }
 
     /// Write buffered samples.
@@ -199,6 +266,7 @@ impl Storage {
         let mut g = self.lock();
         flush_locked(&mut g)?;
         g.current = None;
+        g.start_now = true;
         Ok(())
     }
 
@@ -226,7 +294,7 @@ impl Storage {
     pub fn sessions(&self) -> DbResult<Vec<SessionInfo>> {
         let mut g = self.lock();
         flush_locked(&mut g)?;
-        let cur = g.current;
+        let (cur, recording) = (g.current, g.recording);
         let mut st = g.conn.prepare(
             "SELECT s.id, s.name, s.started, s.last, (SELECT count(*) FROM samples WHERE session=s.id)
              FROM sessions s ORDER BY s.started DESC, s.id DESC",
@@ -238,7 +306,7 @@ impl Storage {
                 started: r.get(2)?,
                 last: r.get(3)?,
                 samples: r.get(4)?,
-                current: Some(r.get::<_, i64>(0)?) == cur,
+                current: recording && Some(r.get::<_, i64>(0)?) == cur,
             })
         })?;
         rows.collect()
@@ -279,6 +347,17 @@ impl Storage {
         tx.commit()?;
         if g.current == Some(id) {
             g.current = None;
+            if !g.recording {
+                // show the cook before it instead
+                let prev = g
+                    .conn
+                    .query_row("SELECT id, last FROM sessions ORDER BY last DESC, id DESC LIMIT 1", [], |r| {
+                        Ok((r.get(0)?, r.get(1)?))
+                    })
+                    .optional()?;
+                g.current = prev.map(|p: (i64, i64)| p.0);
+                g.current_last = prev.map(|p| p.1).unwrap_or(0);
+            }
         }
         Ok(n > 0)
     }
@@ -376,6 +455,38 @@ impl Storage {
     }
 }
 
+/// Queue a sample. Starts a new session if there was a long gap or the
+/// clock jumped backwards.
+fn add_locked(g: &mut Inner, s: Sample) {
+    g.recording = true;
+    let gap = g.gap_secs;
+    let new_session = match g.current {
+        None => true,
+        Some(_) if g.resumed => false,
+        Some(_) => s.time - g.current_last > gap || s.time < g.current_last - 60,
+    };
+    g.resumed = false;
+    if new_session {
+        if let Err(e) = flush_locked(g) {
+            tracing::error!("flush failed: {e}");
+        }
+        let snapshot = g.config_snapshot.clone();
+        match g.conn.execute(
+            "INSERT INTO sessions(name, started, last, config) VALUES ('', ?1, ?1, ?2)",
+            params![s.time, snapshot],
+        ) {
+            Ok(_) => {
+                let id = g.conn.last_insert_rowid();
+                tracing::info!("started history session {id}");
+                g.current = Some(id);
+            }
+            Err(e) => tracing::error!("cannot create session: {e}"),
+        }
+    }
+    g.current_last = s.time;
+    g.pending.push(s);
+}
+
 fn insert_samples(conn: &Connection, session: i64, samples: &[Sample]) -> DbResult<()> {
     let mut st = conn.prepare_cached(
         "INSERT OR REPLACE INTO samples(session,t,sp,t0,t1,t2,t3,out,fan,servo) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
@@ -446,6 +557,100 @@ mod tests {
         assert!(s.rename(list[1].id, "Brisket").unwrap());
         assert!(s.delete(list[0].id).unwrap());
         assert_eq!(s.sessions().unwrap()[0].name, "Brisket");
+    }
+
+    /// Feeds one sample per second; `clock` is the wall clock at `mono` = 0.
+    fn feed(s: &Storage, base: Instant, clock: i64, mono: std::ops::Range<u64>, pit: f64, ok: bool) {
+        for i in mono {
+            s.record(sample(clock + i as i64, pit), pit > 113.0, ok, base + Duration::from_secs(i));
+        }
+    }
+
+    #[test]
+    fn previous_cook_stays_until_the_next_fire() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("h.db");
+        let base = Instant::now();
+        let s = Storage::open(&db, 6).unwrap();
+        feed(&s, base, 1_000_000, 0..600, 70.0, true);
+        assert!(s.sessions().unwrap().is_empty() && !s.recording(), "idling is not a cook");
+        feed(&s, base, 1_000_000, 600..1200, 250.0, true);
+        let list = s.sessions().unwrap();
+        assert_eq!((list.len(), list[0].started, list[0].samples), (1, 1_000_000, 1200), "with the lighting");
+        assert!(list[0].current);
+        let first = list[0].id;
+        s.flush().unwrap();
+        drop(s);
+
+        // Days later: the clock starts where it stopped and is then corrected
+        let s = Storage::open(&db, 6).unwrap();
+        assert_eq!(s.current_session(), Some(first));
+        feed(&s, base, 1_001_200, 0..60, 70.0, false);
+        feed(&s, base, 2_000_000, 60..300, 70.0, true);
+        assert_eq!((s.current_session(), s.recording()), (Some(first), false));
+        assert_eq!(s.sessions().unwrap()[0].samples, 1200, "nothing added to the old cook");
+        feed(&s, base, 2_000_000, 300..400, 250.0, true);
+        let list = s.sessions().unwrap();
+        assert_eq!((list.len(), list[0].started, list[0].samples), (2, 2_000_000, 400), "times corrected");
+        assert_eq!(s.current_session(), Some(list[0].id));
+
+        // Cold for more than an hour: the cook is over, and stays selected
+        feed(&s, base, 2_000_000, 400..4600, 70.0, true);
+        assert!(!s.recording());
+        assert_eq!(s.current_session(), Some(list[0].id));
+        assert!(!s.sessions().unwrap()[0].current);
+        // the next fire is a new cook, even within the gap time
+        feed(&s, base, 2_000_000, 4600..4700, 250.0, true);
+        assert_eq!(s.sessions().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn power_cut_during_a_cook() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("h.db");
+        let base = Instant::now();
+        let s = Storage::open(&db, 6).unwrap();
+        feed(&s, base, 1_000_000, 0..100, 250.0, true);
+        s.flush().unwrap();
+        drop(s);
+        let s = Storage::open(&db, 6).unwrap();
+        feed(&s, base, 1_000_100, 0..50, 240.0, false);
+        assert!(!s.recording(), "waits for the clock");
+        feed(&s, base, 1_000_700, 50..100, 240.0, true);
+        let list = s.sessions().unwrap();
+        assert_eq!((list.len(), list[0].samples, list[0].last), (1, 200, 1_000_799));
+    }
+
+    #[test]
+    fn started_by_hand_when_cold() {
+        let s = Storage::open_in_memory().unwrap();
+        let base = Instant::now();
+        feed(&s, base, 1_000_000, 0..100, 70.0, true);
+        s.new_session().unwrap();
+        feed(&s, base, 1_000_000, 100..8000, 70.0, true);
+        let list = s.sessions().unwrap();
+        assert_eq!((list.len(), list[0].started, list[0].samples), (1, 1_000_100, 7900), "cold smoking goes on");
+        // a new cook while recording, and continuing the old one
+        s.new_session().unwrap();
+        feed(&s, base, 1_000_000, 8000..8010, 70.0, true);
+        assert_eq!(s.sessions().unwrap().len(), 2);
+        assert!(s.continue_session(list[0].id).unwrap());
+        feed(&s, base, 1_000_000, 8010..8020, 70.0, true);
+        assert_eq!(s.sessions().unwrap()[1].samples, 7910);
+    }
+
+    #[test]
+    fn deleting_the_shown_cook_shows_the_one_before() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("h.db");
+        let s = Storage::open(&db, 6).unwrap();
+        s.add(sample(1000, 200.0));
+        s.add(sample(1000 + 7 * 3600, 200.0));
+        let list = s.sessions().unwrap();
+        drop(s);
+        let s = Storage::open(&db, 6).unwrap();
+        assert!(s.delete(list[0].id).unwrap());
+        assert_eq!(s.current_session(), Some(list[1].id));
     }
 
     #[test]
