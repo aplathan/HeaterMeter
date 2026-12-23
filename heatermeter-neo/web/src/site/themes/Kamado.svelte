@@ -15,10 +15,10 @@
   const LEGS = 'M20 57l-3 4M44 57l3 4'
 </script>
 
-<svg class="kamado {face} {mood.fire}" class:open={mood.lid} viewBox="0 0 64 64" aria-hidden="true">
+<svg class="kamado {face} {mood.fire}" class:open={mood.lid} class:sway={mood.sway} viewBox="0 0 64 64" aria-hidden="true">
   <g class="breath">
     <g class="edge">
-      <g class="fire"><path d={FLAME} /></g><g class="lid"><path d={LID} /></g>{#if mood.lid}<path d={GAP} />{/if}<path d={BOWL} /><path d={LEGS} />
+      <g class="fire"><g class="flicker"><path d={FLAME} /></g></g><g class="lid"><path d={LID} /></g>{#if mood.lid}<path d={GAP} />{/if}<path d={BOWL} /><path d={LEGS} />
     </g>
     <path class="o line" d={LEGS} />
     {#if mood.lid}
@@ -47,6 +47,9 @@
     {:else if face === 'dizzy'}
       <path class="o face-line" d="M20.500 42.500L26.500 48.500M26.500 42.500L20.500 48.500M37.500 42.500L43.500 48.500M43.500 42.500L37.500 48.500" />
       <circle class="ink" cx="32" cy="52" r="2.200" />
+    {:else if face === 'wink'}
+      <circle class="ink" cx="23.500" cy="45.500" r="4" /><circle class="white" cx="24.800" cy="44" r="1.400" />
+      <path class="o face-line" d="M36.500 46.500Q40.500 42 44.500 46.500M27.700 50q2.200 3.200 4.300.500 2.100 2.700 4.300-.500" />
     {:else if face === 'sleep'}
       <path class="o face-line" d="M19.500 45Q23.500 49.500 27.500 45M36.500 45Q40.500 49.500 44.500 45M29.800 51.500Q32 53 34.200 51.500" />
     {:else}
@@ -67,7 +70,7 @@
     {/if}
   </g>
   {#if mood.sweat}<path class="drop" d="M57 27q-4 6 0 8.200q4-2.200 0-8.200z" />{/if}
-  {#if face === 'dizzy'}<path class="loose" d="M32 17q-4-3.500 0-7t0-7" />{/if}
+  {#if face === 'dizzy' && mood.fire === 'out'}<path class="loose" d="M32 17q-4-3.500 0-7t0-7" />{/if}
   {#if face === 'sleep'}<path class="loose" d="M42 13h5.500l-5.500 6h5.500M51 4h4l-4 4.500h4" />{/if}
   {#if mood.hearts}
     {#each [[9, 13], [53, 10]] as [x, y] (x)}
@@ -80,6 +83,7 @@
   .kamado {
     display: block;
     overflow: visible;
+    clip-path: inset(-60% -60% 2.4% -60%);
   }
   .edge path {
     fill: var(--edge);
@@ -161,6 +165,7 @@
   }
   .fire {
     transform-origin: 32px 25px;
+    transition: transform 0.25s ease-out;
   }
   .out .fire {
     display: none;
@@ -191,6 +196,14 @@
   /* Now and then, see Friends.svelte */
   :global(.beat) .flicker {
     animation: flicker 0.9s ease-in-out 2;
+  }
+  .sway .flicker {
+    animation: sway 0.9s ease-in-out;
+  }
+  @keyframes sway {
+    20% { transform: skewX(16deg); }
+    45% { transform: skewX(-12deg); }
+    70% { transform: skewX(6deg); }
   }
   :global(.beat) .blink {
     animation: blink 0.3s;

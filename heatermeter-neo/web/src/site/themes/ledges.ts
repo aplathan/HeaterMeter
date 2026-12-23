@@ -11,6 +11,11 @@ export interface Box {
 /** The feet can be anywhere from x1 to x2 (their middle), at y. In CSS px of the window. */
 export interface Ledge {
   y: number
+  /** Which one, from a load of the page to the next */
+  id: string
+  /** The whole edge, for telling a place on it */
+  from: number
+  to: number
   x1: number
   x2: number
   /** Size there, 1 = at home */
@@ -100,7 +105,7 @@ const width = () => document.documentElement.clientWidth
 export function ledges(w: number): Ledge[] {
   const texts = taken()
   const out: Ledge[] = []
-  const add = (y: number, l: number, r: number, gaps: [number, number][], corners: number[]) => {
+  const add = (id: string, y: number, l: number, r: number, gaps: [number, number][], corners: number[]) => {
     // room for the hop from a box to the next
     const more = gaps.length ? 1 + HOP / TALL : 1
     const found: Ledge[] = []
@@ -108,7 +113,7 @@ export function ledges(w: number): Ledge[] {
       const size = w * k
       if (size < TINY || y - size * TALL * more < 0 || y > innerHeight) continue
       for (const [x1, x2] of free(y, Math.max(l, 4), Math.min(r, width() - 4), size, more, texts)) {
-        found.push({ y, x1, x2, k, gaps, corners: corners.filter((x) => x >= x1 && x <= x2), walk: false })
+        found.push({ y, id, from: l, to: r, x1, x2, k, gaps, corners: corners.filter((x) => x >= x1 && x <= x2), walk: false })
       }
     }
     // rather a long road than a big friend
@@ -120,13 +125,13 @@ export function ledges(w: number): Ledge[] {
     }
     out.push(...found)
   }
-  for (const { y, cards } of rows()) {
+  for (const [i, { y, cards }] of rows().entries()) {
     const gaps = cards.slice(1).map((c, i): [number, number] => [cards[i].r, c.l])
-    add(y, cards[0].l + 12, cards[cards.length - 1].r - 12, gaps, cards.flatMap((c) => [c.l + 24, c.r - 24]))
+    add(`row${i}`, y, cards[0].l + 12, cards[cards.length - 1].r - 12, gaps, cards.flatMap((c) => [c.l + 24, c.r - 24]))
   }
-  for (const e of document.querySelectorAll('main .actions')) {
+  for (const [i, e] of document.querySelectorAll('main .actions').entries()) {
     const r = e.getBoundingClientRect()
-    add(r.bottom + 4, r.left, r.right, [], [])
+    add(`floor${i}`, r.bottom + 4, r.left, r.right, [], [])
   }
   return out
 }

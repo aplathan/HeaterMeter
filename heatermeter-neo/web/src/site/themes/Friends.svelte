@@ -1,12 +1,14 @@
 <script lang="ts">
   // In the place of the logo: the grill and its friend show how the cook is
   // going and say it. On a phone they speak only when there is something to do.
+  import { onMount, tick } from 'svelte'
   import { link } from '../../lib/router.svelte'
-  import { base, narrow } from '../data.svelte'
+  import { base, narrow, sideways, site } from '../data.svelte'
   import { beat, beating } from './beat.svelte'
   import Kamado from './Kamado.svelte'
   import { mood } from './mood'
   import Pet from './Pet.svelte'
+  import { player, type Act } from './play.svelte'
 
   let { now }: { now: boolean } = $props()
 
@@ -14,25 +16,99 @@
   let away = $state(false)
 
   $effect(beating)
+
+  // A click on the grill, when it does not lead to another page
+  let grill: HTMLElement
+  const fun = player(
+    [
+      { face: 'happy', move: 'giggle', ms: 1200 },
+      { face: 'gasp', move: 'puff', ms: 1300, fire: 'big' },
+      { face: 'wink', move: 'shy', ms: 1300 },
+      { face: 'gasp', move: 'jump', ms: 1300, lid: true },
+      { face: 'happy', move: 'jump', ms: 1500, hearts: true },
+    ],
+    { face: 'dizzy', move: 'tumble', ms: 2300, hearts: true },
+  )
+  // What it thinks of the pig pushing it, and when it pushes back
+  const PUSHED: Act = { face: 'gasp', move: 'wobble', ms: 1000, sway: true }
+  const BACK: Act = { face: 'wink', move: 'bump', ms: 1300, sway: true }
+  const serious = $derived(!!feels.act || feels.face === 'dizzy')
+  $effect(() => {
+    void feels.say
+    fun.end()
+  })
+  const shown = $derived.by(() => {
+    const a = fun.act
+    if (!a) return feels
+    // a cold grill does not light up
+    const cold = feels.fire === 'out'
+    return { ...feels, face: a.face, hearts: a.hearts, sweat: false, fire: cold ? feels.fire : (a.fire ?? feels.fire), lid: !cold && a.lid, sway: a.sway }
+  })
+  function poke(e: MouseEvent) {
+    // with the keyboard it is only a link
+    if (now && e.detail > 0 && e.button === 0) fun.poke(grill, serious)
+  }
+
+  // They stand on the edge of what is under them: the first box, the line of
+  // the first reading on a phone, or the bubble. Moved with a transform, so
+  // that nothing on the page moves because of it.
+  let pair: HTMLElement
+  let drop = $state(0)
+  function settle() {
+    const r = pair.getBoundingClientRect()
+    const g = grill.getBoundingClientRect()
+    const x = g.left + g.width / 2
+    const feet = r.bottom - new DOMMatrix(getComputedStyle(pair).transform).f
+    const edges = [...document.querySelectorAll('header .bubble, header > .chip, main .banner, main .card, main .temp')]
+      .map((e) => e.getBoundingClientRect())
+      .filter((e) => e.width && e.left < x && e.right > x && e.top > feet - 14)
+      .map((e) => e.top + 1)
+    // held sideways the header is the last thing on the page
+    const to = edges.length ? Math.min(...edges) : pair.parentElement!.getBoundingClientRect().bottom
+    drop = to - feet < 44 ? to - feet : 0
+  }
+  $effect(() => {
+    void [feels.say, now, narrow.current, sideways.current, site.online, site.live === null]
+    void tick().then(settle)
+  })
+  onMount(() => {
+    const seen = new ResizeObserver(settle)
+    for (const e of document.querySelectorAll('header, main')) seen.observe(e)
+    addEventListener('resize', settle)
+    return () => {
+      seen.disconnect()
+      removeEventListener('resize', settle)
+    }
+  })
 </script>
 
-<a href={`${base}/`} use:link aria-label="HeaterMeter" class:beat={beat.on}>
-  {#key feels.say}
-    <span class="grill {feels.move}"><Kamado mood={feels} /></span>
-  {/key}
-  <span class="friend"><Pet mood={feels} bind:away /></span>
-</a>
-<div class="say" class:away class:quiet={!now || (narrow.current && !feels.act)} aria-live="polite">
+<div class="pair" class:beat={beat.on} bind:this={pair} style:transform="translateY({drop}px)">
+  <a href={`${base}/`} use:link aria-label="HeaterMeter" onclickcapture={poke}>
+    <span class="grill" bind:this={grill}>
+      {#key feels.say}<span class={feels.move}><Kamado mood={shown} /></span>{/key}
+    </span>
+  </a>
+  <span class="friend"><Pet mood={feels} {drop} bind:away onpush={(back) => fun.play(grill, back ? BACK : PUSHED)} /></span>
+</div>
+<div class="say" class:act={feels.act} class:away class:quiet={!now || (narrow.current && !feels.act)} aria-live="polite">
   {#if now && (feels.act || !narrow.current)}<div class="bubble">{feels.say}</div>{/if}
 </div>
 
 <style>
-  a {
+  .pair {
     --size: 82px;
+    position: relative;
+    z-index: 3;
     flex: none;
     display: flex;
     align-items: flex-end;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  a {
     border-radius: 24px;
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
   }
   span {
     display: block;
@@ -40,10 +116,18 @@
   }
   .grill {
     width: var(--size);
+    /* the feet, not the pale edge around them, are on the ground */
+    margin-bottom: calc(var(--size) * -0.024);
   }
   .friend {
     width: calc(var(--size) * 0.72);
     margin-left: calc(var(--size) * -0.02);
+  }
+  @media (min-width: 560px) {
+    /* off the round corner of the box */
+    .pair {
+      margin-left: 10px;
+    }
   }
   .say {
     flex: 0 1 auto;
@@ -85,8 +169,21 @@
     border-bottom-left-radius: 2px;
     transform: scaleX(1.5) rotate(45deg);
   }
+  /* no room for small talk beside the links */
+  @media (min-width: 560px) and (max-width: 767px) and (min-height: 501px) {
+    .pair {
+      --size: 64px;
+    }
+    .say {
+      flex-shrink: 0;
+      max-width: 130px;
+    }
+    .say:not(.act) {
+      display: none;
+    }
+  }
   @media (max-width: 559px) {
-    a {
+    .pair {
       --size: 46px;
       margin: -2px 0;
     }

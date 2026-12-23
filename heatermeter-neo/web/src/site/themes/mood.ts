@@ -4,7 +4,7 @@
 import { s, site } from '../data.svelte'
 
 export interface Mood {
-  face: 'dot' | 'happy' | 'strain' | 'dizzy' | 'sad' | 'sleep' | 'gasp'
+  face: 'dot' | 'happy' | 'strain' | 'dizzy' | 'sad' | 'sleep' | 'gasp' | 'wink'
   move: 'hop' | 'jump' | 'shake'
   say: string
   /** Somebody should go and look. Not when offline: the page has a banner for that. */
@@ -14,6 +14,8 @@ export interface Mood {
   lid?: boolean
   hearts?: boolean
   sweat?: boolean
+  /** The flame, when somebody pushes the grill */
+  sway?: boolean
 }
 
 /** °C: this close to the target is "at the target" */

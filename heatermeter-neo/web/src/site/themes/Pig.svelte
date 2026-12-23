@@ -8,7 +8,7 @@
   // around, so that the dark outline shows on any background.
   import type { Mood } from './mood'
 
-  let { face: mood, pose = 'stand', sweat = false }: Pick<Mood, 'face' | 'sweat'> & { pose?: Pose } = $props()
+  let { face: mood, pose = 'stand', sweat = false, hearts = false, blush = false }: Pick<Mood, 'face' | 'sweat' | 'hearts'> & { pose?: Pose; blush?: boolean } = $props()
   const face = $derived(pose === 'nap' ? 'sleep' : pose === 'jump' && mood === 'dot' ? 'happy' : mood)
   const EYES = [47, 79]
 
@@ -40,10 +40,15 @@
     {@render shape()}
     <g class="head">
       {@render top()}
-      <ellipse class="cheek" cx="41" cy="51.500" rx="6" ry="3.800" /><ellipse class="cheek" cx="85" cy="51.500" rx="6" ry="3.800" />
+      <g class:blush><ellipse class="cheek" cx="41" cy="51.500" rx="6" ry="3.800" /><ellipse class="cheek" cx="85" cy="51.500" rx="6" ry="3.800" /></g>
       {#if face === 'happy'}
         <path class="o line" d="M41 45Q47 37 53 45M73 45Q79 37 85 45" />
         <path class="o mouth" d="M57.500 55.500Q63 57 68.500 55.500Q68 62 63 62Q58 62 57.500 55.500Z" />
+      {:else if face === 'dizzy'}
+        <path class="o line thin" d="M47 43q1.500-1.500 2.500.500t-2.500 2.500-4-3.500 5-4.500 6 5.500M79 43q1.500-1.500 2.500.500t-2.500 2.500-4-3.500 5-4.500 6 5.500M58 59Q60.500 56.500 63 59T68 58.500" />
+      {:else if face === 'wink'}
+        <ellipse class="ink" cx="47" cy="43" rx="5.200" ry="6" /><circle class="shine" cx="48.800" cy="40.500" r="2.200" />
+        <path class="o line" d="M73 44Q79 38 85 44M57.500 56.500Q60.500 60 63 57.200Q65.500 60 68.500 56.500" />
       {:else if face === 'sleep'}
         <path class="o line" d="M41 43Q47 49 53 43M73 43Q79 49 85 43M60 57Q63 59 66 57" />
       {:else}
@@ -66,6 +71,11 @@
       <ellipse class="ink" cx="59.800" cy="49" rx="1.500" ry="2.300" /><ellipse class="ink" cx="66.200" cy="49" rx="1.500" ry="2.300" />
     </g>
   </g>
+  {#if hearts}
+    {#each [[11, 28, 0.9], [22, 11, 0.7]] as [x, y, k] (x)}
+      <path class="heart" transform="translate({x} {y}) scale({k})" d="M0 8C-9 2-10-4-7-7C-4-10 0-7 0-4C0-7 4-10 7-7C10-4 9 2 0 8Z" />
+    {/each}
+  {/if}
   {#if sweat}<path class="drop" d="M99 22q-5 7 0 9.500q5-2.500 0-9.500z" />{/if}
 </svg>
 
@@ -73,6 +83,7 @@
   .pig {
     display: block;
     overflow: visible;
+    clip-path: inset(-60% -60% -0.8% -60%);
   }
   .edge :is(path, circle) {
     fill: var(--edge);
@@ -110,6 +121,23 @@
   .cheek {
     fill: #ff6f9c;
     opacity: 0.5;
+  }
+  .blush .cheek {
+    opacity: 1;
+    transform: scale(1.35);
+  }
+  .cheek {
+    transform-box: fill-box;
+    transform-origin: center;
+    transition: transform 0.25s, opacity 0.25s;
+  }
+  .thin {
+    stroke-width: 2.200;
+  }
+  .heart {
+    fill: #ff6f9c;
+    stroke: var(--line);
+    stroke-width: 3;
   }
   .ink {
     fill: var(--face);

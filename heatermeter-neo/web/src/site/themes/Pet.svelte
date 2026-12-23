@@ -4,17 +4,21 @@
   // stays there when somebody should go and look. It is one element moved
   // with transforms, so nothing on the page moves because of it.
   import { onMount, tick, untrack } from 'svelte'
-  import { site } from '../data.svelte'
+  import { route } from '../../lib/router.svelte'
+  import { s, site } from '../data.svelte'
   import { around, hits, HOP, ledges, taken, TALL, walls, type Ledge, type Wall } from './ledges'
   import { friend, type Mood } from './mood'
+  import { player } from './play.svelte'
   import Pig, { type Pose } from './Pig.svelte'
 
-  let { mood, away = $bindable(false) }: { mood: Mood; away?: boolean } = $props()
+  let { mood, away = $bindable(false), drop, onpush }: { mood: Mood; away?: boolean; /** Home moves with this */ drop: number; onpush?: (back: boolean) => void } = $props()
 
   let slot: HTMLElement
   let pet: HTMLElement
   let spark: HTMLElement
   let body: HTMLElement
+  let toy: HTMLElement
+  let word = $state<{ x: number; y: number }>()
   let pose = $state<Pose>('stand')
   let left = $state(false)
   /** Partly behind the edge it stands on */
@@ -27,6 +31,81 @@
   /** Nobody plays now */
   const serious = $derived(!!mood.act || mood.face === 'dizzy' || mood.face === 'sleep')
 
+  // Poked: it stops for a moment, and then goes on with what it was doing
+  const fun = player(
+    [
+      { face: 'happy', move: 'jump', ms: 1200, word: true },
+      { face: 'gasp', move: 'spin', ms: 1200 },
+      { face: 'happy', move: 'shy', ms: 1500, blush: true },
+      { face: 'happy', move: 'jump', ms: 1500, hearts: true },
+      { face: 'wink', move: 'giggle', ms: 1200, word: true },
+    ],
+    { face: 'dizzy', move: 'tumble', ms: 2400 },
+  )
+  const STEPS: Pose[] = ['trot', 'run', 'squeeze']
+  const shownPose = $derived(!fun.act ? pose : STEPS.includes(pose) || pose === 'nap' || pose === 'sniff' ? 'stand' : pose)
+  const shownFace = $derived(fun.act?.face ?? (away && feels.face === 'happy' ? 'dot' : feels.face))
+  let paused: Animation[] = []
+  $effect(() => {
+    if (fun.act) return
+    word = undefined
+    for (const a of paused) if (a.playState === 'paused') a.play()
+    paused = []
+  })
+
+  function poke() {
+    fun.poke(toy, serious && mood.face !== 'sleep')
+    if (!fun.act) return
+    if (STEPS.includes(pose)) {
+      for (const a of [moving, flying]) {
+        if (a?.playState !== 'running') continue
+        a.pause()
+        paused.push(a)
+      }
+    }
+    word = fun.act.word ? spot() : undefined
+  }
+  /** Room for its word beside or above it, if there is any */
+  function spot() {
+    const p = here()
+    if (wall?.turn) return
+    const size = p.w * p.k
+    const [w, h] = [46, 24]
+    const blocks = taken()
+    const places = [
+      { x: p.x + size / 2 + 2, y: p.y - size * 0.95 },
+      { x: p.x - size / 2 - 2 - w, y: p.y - size * 0.95 },
+      { x: p.x - w / 2, y: p.y - size - h },
+    ]
+    const at = places.find(({ x, y }) => x > 4 && y > 2 && x + w < innerWidth - 4 && !hits({ l: x, r: x + w, t: y, b: y + h }, blocks))
+    const o = slot.getBoundingClientRect()
+    return at && { x: at.x - o.left, y: at.y - o.top }
+  }
+
+  const OTHERS = 'a, button, input, textarea, select, label, summary, [role=button], .wrap'
+  /** On the pig, and not on anything there is to press under it */
+  function mine(e: MouseEvent) {
+    if (!(e.target instanceof Element) || e.target.closest(OTHERS)) return false
+    const r = toy.getBoundingClientRect()
+    const cut = pet.getBoundingClientRect()
+    if (behind && (e.clientX > cut.right || e.clientX < cut.left || e.clientY > cut.bottom || e.clientY < cut.top)) return false
+    const x = (e.clientX - (r.left + r.right) / 2) / (r.width / 2 + 3)
+    const y = (e.clientY - (r.top + r.bottom) / 2) / (r.height / 2 + 3)
+    return x * x + y * y < 1.15
+  }
+  // It never takes a tap itself: the page is asked where the tap was
+  let pressed: { x: number; y: number; t: number } | undefined
+  const down = (e: PointerEvent) => (pressed = e.isPrimary && e.button === 0 && mine(e) ? { x: e.clientX, y: e.clientY, t: e.timeStamp } : undefined)
+  const up = (e: PointerEvent) => {
+    if (pressed && Math.hypot(e.clientX - pressed.x, e.clientY - pressed.y) < 10 && e.timeStamp - pressed.t < 600) poke()
+    pressed = undefined
+  }
+  const cancel = () => (pressed = undefined)
+  /** Teasing it must not select the texts around it */
+  const hold = (e: MouseEvent) => {
+    if (pressed) e.preventDefault()
+  }
+
   const STOP = new Error('stop')
   /** px per second for each px of its width */
   const PACE = 0.95
@@ -35,6 +114,7 @@
 
   let job = 0
   let moving: Animation | undefined
+  let flying: Animation | undefined
   let wake: (() => void) | undefined
   let still = true
   let touched = 0
@@ -70,6 +150,7 @@
     })
   }
   async function run(frames: Keyframe[], ms: number, me: number, easing = 'linear', el = pet) {
+    while (untrack(() => fun.act)) await wait(100, me)
     moving = el.animate(frames, { duration: ms, easing, fill: 'forwards' })
     const end = frames[frames.length - 1].transform as string
     try {
@@ -84,7 +165,9 @@
   /** Ends what is going on, where it is */
   function stop() {
     job++
-    if (moving?.playState === 'running') for (const e of [pet, body]) e.style.transform = getComputedStyle(e).transform
+    fun.end()
+    paused = []
+    if (moving?.playState === 'running' || moving?.playState === 'paused') for (const e of [pet, body]) e.style.transform = getComputedStyle(e).transform
     moving?.cancel()
     wake?.()
     return job
@@ -279,7 +362,7 @@
     const ms = (Math.abs(far - p.x) / (size * PACE * 2)) * 1000
     const all = ms + 900
     const n = 6
-    const fly = spark.animate(
+    const fly = (flying = spark.animate(
       [
         { ...s(p.x, 0.5, 0), opacity: 0 },
         { ...s(p.x, 0.2, 1), opacity: 1, offset: 300 / all },
@@ -287,7 +370,7 @@
         { ...s(far, 0.6, 0), opacity: 0 },
       ],
       { duration: all, easing: 'linear' },
-    )
+    ))
     try {
       await wait(700, me)
       await walk(far, me, g, 2)
@@ -300,7 +383,7 @@
   }
 
   async function play(g: Ledge, me: number) {
-    const what = pick(['walk', 'walk', 'walk', 'walk', 'sniff', 'corner', 'corner', 'jump', 'peek', 'chase', 'nap', 'climb', 'climb', 'climb'])
+    const what = lively() ? pick(['walk', 'walk', 'climb', 'chase', 'chase', 'jump']) : pick(['walk', 'walk', 'walk', 'walk', 'sniff', 'corner', 'corner', 'jump', 'peek', 'chase', 'nap', 'climb', 'climb', 'climb'])
     if (what === 'walk') {
       const p = here()
       const reach = p.w * p.k * 7
@@ -328,12 +411,141 @@
     }
   }
 
+  /** ms: somebody has just come to the page and should see that it is alive */
+  const SHOW = 18_000
+  let show = 0
+  const lively = () => performance.now() < show
   const calm = () => (performance.now() - touched > ALONE ? 5 : 1)
+
+  /** ms: it pushes the grill seldom, so that it stays a surprise */
+  const SELDOM = 4 * 60_000
+  let pushed = performance.now() - rnd(0, SELDOM)
+  /** Beside the grill: a push, a rub, or a nap in its warmth */
+  async function push(me: number) {
+    pushed = performance.now()
+    const h = home()
+    const go = (x: number, turn: number, ms: number, easing = 'ease-in-out') =>
+      run([{ transform: getComputedStyle(pet).transform }, { transform: at(home().x + x * h.w, home().y, 1, turn) }], ms, me, easing)
+    left = true
+    pose = 'stand'
+    const what = pick(['push', 'push', 'back', 'rub', 'lean'])
+    if (what === 'rub') {
+      for (let n = 0; n < 3; n++) {
+        await go(-0.16, -9, 450)
+        await go(-0.08, -3, 450)
+      }
+      fun.play(toy, { face: 'happy', move: 'shy', ms: 1400, blush: true })
+      onpush?.(true)
+    } else if (what === 'lean') {
+      await go(-0.14, -7, 600)
+      pose = 'nap'
+      await wait(rnd(25_000, 50_000), me)
+      pose = 'stand'
+    } else {
+      for (let n = what === 'back' ? 1 : 2; n > 0; n--) {
+        await go(0.09, 3, 500)
+        pose = 'run'
+        await go(-0.2, -5, 170, 'ease-in')
+        pose = 'stand'
+        onpush?.(false)
+        await go(-0.04, 0, 350, 'ease-out')
+        await wait(700, me)
+      }
+      if (what === 'back') {
+        await wait(500, me)
+        onpush?.(true)
+        await wait(260, me)
+        await go(0.1, 8, 160, 'ease-out')
+        fun.play(toy, { face: 'gasp', move: 'jump', ms: 1000 })
+      } else fun.play(toy, { face: 'happy', move: 'giggle', ms: 1200 })
+    }
+    await go(0, 0, 400)
+    pet.style.transform = ''
+  }
+
+  // Its place, for the next load of the page and for the other pages
+  interface Place {
+    id: string
+    /** How far along the edge, 0-1 */
+    f: number
+    left: boolean
+    pose: Pose
+  }
+  const KEY = 'pig'
+  let place: Place | undefined
+  const was = saved()
+  /** ms: until this it is put where it was if the page still moves */
+  let settling = 0
+  function note() {
+    if (still || !ready) return
+    place = undefined
+    if (!away) return
+    const p = here()
+    // on a side, behind an edge or in the air: the nearest edge
+    const g = ground() ?? ledges(p.w).sort((a, b) => Math.abs(a.y - p.y) - Math.abs(b.y - p.y))[0]
+    if (g) place = { id: g.id, f: (p.x - g.from) / (g.to - g.from), left, pose: pose === 'nap' || pose === 'sit' ? pose : 'stand' }
+  }
+  function save() {
+    note()
+    try {
+      if (place) sessionStorage.setItem(KEY, JSON.stringify(place))
+      else sessionStorage.removeItem(KEY)
+    } catch {
+      // private mode: it starts at home
+    }
+  }
+  function saved(): Place | undefined {
+    try {
+      const p = JSON.parse(sessionStorage.getItem(KEY) ?? 'null') as Place | null
+      return p && typeof p.id === 'string' && Number.isFinite(p.f) ? p : undefined
+    } catch {
+      return undefined
+    }
+  }
+  /** Puts it at its place, or the nearest one with room. False: there is none. */
+  function put(o: Place) {
+    const w = home().w
+    const all = ledges(w)
+    const own = all.filter((g) => g.id === o.id)
+    const far = (g: Ledge) => {
+      const x = g.from + o.f * (g.to - g.from)
+      return Math.abs(clamp(x, g) - x)
+    }
+    // the biggest it can be there, else as near as it gets
+    const g = own.filter((g) => far(g) < 1).sort((a, b) => b.k - a.k)[0] ?? own.filter((g) => g.walk).sort((a, b) => far(a) - far(b))[0] ?? all.find((g) => g.walk)
+    if (!g) return false
+    wall = undefined
+    behind = false
+    body.style.transform = ''
+    left = o.left
+    pose = o.pose
+    away = true
+    pet.style.transform = at(clamp(g.from + o.f * (g.to - g.from), g), g.y, g.k)
+    return true
+  }
+  /** Goes on at the place it had */
+  function resume(o: Place) {
+    place = o
+    start(async (me) => {
+      if (!put(o)) {
+        await back(me)
+        return
+      }
+      if (pose === 'nap' || pose === 'sit') {
+        // it was only resting: stretches, and off it goes
+        await wait(250, me)
+        pose = 'stand'
+        await run([{ transform: 'none' }, { transform: 'scale(1.16, 0.82)' }, { transform: 'scale(1.16, 0.82)' }, { transform: 'scale(0.94, 1.08)' }, { transform: 'none' }], 700, me, 'ease-in-out', body)
+      }
+    })
+  }
+
   async function live(me: number) {
     for (;;) {
       if (!away) {
+        if (!lively() && performance.now() - pushed > SELDOM && Math.random() < 0.4) await push(me)
         pose = Math.random() < 0.6 ? 'sit' : 'stand'
-        await wait(rnd(5000, 12_000) * calm(), me)
+        await wait(lively() ? 250 : rnd(5000, 12_000) * calm(), me)
         if (document.hidden) continue
         const g = ledges(home().w).filter((o) => o.walk)
         if (!g.length) continue
@@ -343,7 +555,7 @@
         await visit(next && Math.random() < 0.9 ? next : pick(g), me)
       }
       for (let n = Math.round(rnd(3, 7)); n > 0; n--) {
-        await wait(rnd(1200, 5000) * calm(), me)
+        await wait(lively() ? rnd(100, 600) : rnd(1200, 5000) * calm(), me)
         if (document.hidden) continue
         const g = ground()
         if (!g) break
@@ -361,6 +573,10 @@
     }
   }
 
+  /** The page has got its data, or is not going to */
+  let late = $state(false)
+  const ready = $derived(late || (site.loaded && site.live !== null))
+
   function start(first: (me: number) => Promise<void>) {
     const me = stop()
     called = false
@@ -376,10 +592,20 @@
   let last = ''
   $effect(() => {
     const now = mood.say
-    if (now === last) return
+    if (!ready || now === last) return
     const first = !last
     last = now
+    if (first) show = performance.now() + SHOW
     if (still) return
+    if (first) {
+      const o = untrack(() => serious) ? undefined : saved()
+      if (o) {
+        settling = performance.now() + 2500
+        // when the page has been drawn with the data
+        void tick().then(() => resume(o))
+        return
+      }
+    }
     untrack(() =>
       start(async (me) => {
         if (!first) {
@@ -389,7 +615,7 @@
           pose = mood.move === 'jump' ? 'jump' : 'startle'
           await wait(800, me)
         }
-        pose = mood.face === 'sleep' ? 'nap' : 'sit'
+        if (!first || untrack(() => serious)) pose = mood.face === 'sleep' ? 'nap' : 'sit'
         if (!first) await wait(15_000, me)
       }),
     )
@@ -399,11 +625,24 @@
   function check() {
     if (!away || still || called) return
     if (pose === 'leap') return
-    if (!(wall ? held() : ground())) start((me) => back(me, true))
+    if (wall ? held() : ground()) return
+    if (place && performance.now() < settling) resume(place)
+    else start((me) => back(me, true))
   }
   $effect(() => {
-    void site.live
+    void [site.live, drop]
     void tick().then(check)
+  })
+  // To another page of the site: the same place there
+  let path = route.path
+  $effect.pre(() => {
+    if (route.path === path) return
+    path = route.path
+    untrack(() => {
+      note()
+      settling = performance.now() + 1500
+      void tick().then(check)
+    })
   })
 
   onMount(() => {
@@ -416,29 +655,54 @@
         away = behind = false
         wall = undefined
         pose = 'sit'
-      } else start(async () => {})
+      } else if (last) start(async () => {})
+    }
+    let left = 0
+    const hide = () => {
+      if (document.hidden) {
+        left = performance.now()
+        save()
+      } else if (performance.now() - left > 60_000 && !still && !serious && last) {
+        show = performance.now() + SHOW
+        start(async () => {})
+      }
     }
     const touch = () => (touched = performance.now())
     const seen = new ResizeObserver(check)
     for (const e of document.querySelectorAll('header, main')) seen.observe(e)
+    const patience = setTimeout(() => (late = true), 3000)
     set()
     calmly.addEventListener('change', set)
     addEventListener('resize', check)
+    addEventListener('pagehide', save)
+    document.addEventListener('visibilitychange', hide)
+    addEventListener('pointerdown', down, true)
+    addEventListener('pointerup', up, true)
+    addEventListener('pointercancel', cancel, true)
+    addEventListener('mousedown', hold, true)
     for (const n of ['pointermove', 'scroll', 'keydown']) addEventListener(n, touch, { passive: true })
     return () => {
       stop()
+      clearTimeout(patience)
       seen.disconnect()
       calmly.removeEventListener('change', set)
       removeEventListener('resize', check)
+      removeEventListener('pagehide', save)
+      document.removeEventListener('visibilitychange', hide)
+      removeEventListener('pointerdown', down, true)
+      removeEventListener('pointerup', up, true)
+      removeEventListener('pointercancel', cancel, true)
+      removeEventListener('mousedown', hold, true)
       for (const n of ['pointermove', 'scroll', 'keydown']) removeEventListener(n, touch)
     }
   })
 </script>
 
 <span class="slot" bind:this={slot} style:--tall={TALL} data-pet aria-hidden="true">
-  <span class="pet" bind:this={pet}>
-    <span class="side" class:left class:behind><span class="body" bind:this={body}><span class="bob {pose}"><Pig {pose} face={away && feels.face === 'happy' ? 'dot' : feels.face} sweat={feels.sweat} /></span></span></span>
+  <span class="pet" class:unseen={!ready && !!was} bind:this={pet}>
+    <span class="side" class:left class:behind><span class="body" bind:this={body}><span class="toy" bind:this={toy}><span class="bob {shownPose}"><Pig pose={shownPose} face={shownFace} sweat={feels.sweat && !fun.act} hearts={fun.act?.hearts} blush={fun.act?.blush} /></span></span></span></span>
   </span>
+  {#if word}<span class="word" style:left="{word.x}px" style:top="{word.y}px">{s('oink')}</span>{/if}
   <span class="spark" bind:this={spark}><svg viewBox="0 0 24 24"><path d="M12 0C13 8 16 11 24 12C16 13 13 16 12 24C11 16 8 13 0 12C8 11 11 8 12 0Z" /></svg></span>
 </span>
 
@@ -470,6 +734,27 @@
     stroke: var(--line);
     stroke-width: 2.4;
     overflow: visible;
+  }
+  .word {
+    position: absolute;
+    width: 46px;
+    height: 22px;
+    background: var(--surface);
+    border: 2px solid var(--line);
+    border-radius: 11px;
+    font: 700 12px/18px var(--display);
+    text-align: center;
+    animation: word 0.25s ease-out;
+  }
+  @keyframes word {
+    0% { transform: scale(0.4); opacity: 0; }
+  }
+  .toy {
+    transform-origin: 50% 60%;
+  }
+  /* it was somewhere else: not home first */
+  .unseen {
+    visibility: hidden;
   }
   .left {
     transform: scaleX(-1);

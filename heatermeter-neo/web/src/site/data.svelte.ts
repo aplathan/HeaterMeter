@@ -221,6 +221,7 @@ const texts = {
     m_cold: 'Grilli on alle tavoitteen.',
     m_hot: 'Huh, grilli on yli tavoitteen!',
     m_watch: 'Pidän grilliä silmällä.',
+    oink: 'Röh!',
   },
   en: {
     now: 'Now',
@@ -271,6 +272,7 @@ const texts = {
     m_cold: 'The grill is below the target.',
     m_hot: 'Phew, the grill is above the target!',
     m_watch: 'I am keeping an eye on the grill.',
+    oink: 'Oink!',
   },
 }
 

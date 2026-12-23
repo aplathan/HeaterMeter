@@ -157,6 +157,11 @@
   .card {
     border-width: 3px;
   }
+  /* the pig is tapped many times in a row: that is not a zoom */
+  header,
+  main {
+    touch-action: manipulation;
+  }
   main {
     gap: 24px;
   }
