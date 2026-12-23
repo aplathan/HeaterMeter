@@ -546,17 +546,17 @@ async fn boot_config_https_and_tailscale() {
     let (app, _addr, dir) = start().await;
     let file = dir.path().join("heatermeter.txt");
     let text = "fqdn = Grill.Example.com\ncloudflare_api_token = abcdefghijklmnop1234\ndns_address = lan\n\
-                tailscale_auth_key = tskey-auth-k123-abcdefgh\nletsencrypt_email = me@example.com\n";
+                tailscale_auth_key = example-auth-key-0001\nletsencrypt_email = me@example.com\n";
     std::fs::write(&file, text).unwrap();
     let log = bootconfig::apply_file(&app, &file).await;
     let cfg = app.config();
     assert!(cfg.tls.enabled, "{log:?}");
     assert_eq!(cfg.tls.fqdn, "grill.example.com");
     assert_eq!(cfg.tls.cloudflare_token, "abcdefghijklmnop1234");
-    assert_eq!(cfg.tailscale.auth_key, "tskey-auth-k123-abcdefgh");
+    assert_eq!(cfg.tailscale.auth_key, "example-auth-key-0001");
     let after = std::fs::read_to_string(&file).unwrap();
-    assert!(!after.contains("abcdefghijklmnop") && !after.contains("tskey-"), "{after}");
-    assert!(!log.join(" ").contains("tskey-"), "secrets must not be logged");
+    assert!(!after.contains("abcdefghijklmnop") && !after.contains("example-auth"), "{after}");
+    assert!(!log.join(" ").contains("example-auth"), "secrets must not be logged");
     assert!(bootconfig::apply_file(&app, &file).await.is_empty());
     // a reset from the LCD must not cut off remote access
     app.update_config(Config::factory_reset).unwrap();

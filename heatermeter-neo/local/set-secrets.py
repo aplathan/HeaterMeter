@@ -7,8 +7,7 @@ Asks for each secret (nothing is shown while typing; Enter skips) and also
 converts plain text values that are already in the file.
 
   admin_password         salted PBKDF2 hash
-  ap_password            WPA key, derived with the network name as the salt
-  wifi_password          kept as it is
+  wifi/ap_password       WPA key, derived with the network name as the salt
   Cloudflare, Tailscale  the device needs the original, so a hash cannot work:
                          kept in the macOS Keychain, and packaging/prepare-sd.sh
                          writes them to the SD card
@@ -48,12 +47,6 @@ def hash_admin(pw):
     return f"$pbkdf2-sha256$i={ITERATIONS},l=32${b64(salt)}${b64(key)}"
 
 
-def plain_wifi(pw):
-    if not is_wpa_key(pw) and not 8 <= len(pw.encode()) <= 63:
-        raise ValueError("8-63 merkkiä / 8-63 characters")
-    return pw
-
-
 def wpa_key(ssid, pw):
     if not ssid:
         raise ValueError("verkon nimi puuttuu tiedostosta / network name is missing")
@@ -86,7 +79,7 @@ def main():
         lines = f.read().splitlines()
     ssid = lambda key: find(lines, key)[1].strip("\"'")
     items = [
-        ("wifi_password", f"Wifin {ssid('wifi_ssid')} salasana", plain_wifi, bool),
+        ("wifi_password", f"Wifin {ssid('wifi_ssid')} salasana", lambda v: wpa_key(ssid("wifi_ssid"), v), is_wpa_key),
         ("admin_password", "Käyttöliittymän salasana", hash_admin, lambda v: v.startswith("$pbkdf2-sha256$")),
         ("ap_password", "Varatukiaseman salasana", lambda v: wpa_key(ssid("ap_ssid"), v), is_wpa_key),
         ("cloudflare_api_token", "Cloudflaren API-token", lambda v: to_keychain("heatermeter-cloudflare", v), lambda v: v == KEYCHAIN),
