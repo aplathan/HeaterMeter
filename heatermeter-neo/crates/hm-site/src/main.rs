@@ -25,8 +25,8 @@ use tokio::sync::broadcast;
 const QUIET: i64 = 90;
 
 type Cache = HashMap<(i64, bool), (Instant, String)>;
-/// By cook and whether it is the square one
-type Pictures = HashMap<(i64, bool), (Instant, Vec<u8>)>;
+/// By cook and shape
+type Pictures = HashMap<(i64, preview::Shape), (Instant, Vec<u8>)>;
 
 pub struct App {
     pub source: String,

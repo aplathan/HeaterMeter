@@ -2,7 +2,7 @@
 //! a routing mistake in front of it cannot open the admin functions.
 
 use crate::App;
-use crate::preview::{self, escape};
+use crate::preview::{self, Shape, escape};
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
@@ -36,6 +36,7 @@ pub fn public(app: Arc<App>) -> Router {
         .route("/api/cooks", get(async |State(a): S| cooks(a, false)))
         .route("/api/cooks/{id}/history", get(async |State(a): S, Path(id): Path<i64>| history(a, id, false).await))
         .route("/preview/{name}", get(picture))
+        .route("/tarina.png", get(story))
         .fallback(asset)
         .layer(CompressionLayer::new())
         .layer(middleware::map_response(headers))
@@ -48,21 +49,33 @@ async fn picture(State(app): S, Path(name): Path<String>) -> Response {
     let Some(id) = name.split('-').next().and_then(|i| i.parse::<i64>().ok()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let square = name.ends_with("-s.png");
+    draw(app, id, if name.ends_with("-s.png") { Shape::Square } else { Shape::Wide }).await
+}
+
+/// The newest cook as a picture to post as a story.
+async fn story(State(app): S) -> Response {
+    match app.store.cooks(false).unwrap_or_default().first() {
+        Some(c) => draw(app.clone(), c.id, Shape::Story).await,
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn draw(app: Arc<App>, id: i64, shape: Shape) -> Response {
+    let cache = if shape == Shape::Story { "no-cache" } else { "public, max-age=300" };
     tokio::spawn(async move {
         let fresh = |at: &std::time::Instant| at.elapsed() < Duration::from_secs(60);
         let mut made = app.pictures.lock().await;
         made.retain(|_, (at, _)| fresh(at));
-        if let Entry::Vacant(place) = made.entry((id, square)) {
+        if let Entry::Vacant(place) = made.entry((id, shape)) {
             let a = app.clone();
-            match tokio::task::spawn_blocking(move || preview::png(&a, id, square)).await {
+            match tokio::task::spawn_blocking(move || preview::png(&a, id, shape)).await {
                 Ok(Some(p)) => place.insert((std::time::Instant::now(), p)),
                 Ok(None) => return StatusCode::NOT_FOUND.into_response(),
                 Err(e) => return fail(e),
             };
         }
-        let png = made.get(&(id, square)).map(|p| p.1.clone()).unwrap_or_default();
-        ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=300")], png).into_response()
+        let png = made.get(&(id, shape)).map(|p| p.1.clone()).unwrap_or_default();
+        ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, cache)], png).into_response()
     })
     .await
     .unwrap_or_else(fail)

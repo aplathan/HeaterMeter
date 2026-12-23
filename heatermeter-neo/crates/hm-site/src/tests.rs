@@ -163,6 +163,7 @@ async fn one_reader_many_viewers_and_separate_admin() {
     let slack = c.get(&public).header("user-agent", "Slackbot-LinkExpanding 1.0").send().await.unwrap();
     assert!(slack.text().await.unwrap().contains("-s.png"));
     assert_eq!(c.get(format!("{public}/preview/1-5-s.png")).send().await.unwrap().status(), 200);
+    assert_eq!(c.get(format!("{public}/tarina.png")).send().await.unwrap().status(), 200);
     assert_eq!(c.get(format!("{public}/preview/2-5.png")).send().await.unwrap().status(), 404);
     assert!(page("g/1").await.contains("A &quot;") && !page("g/2").await.contains("A &quot;"));
 
@@ -174,6 +175,7 @@ async fn one_reader_many_viewers_and_separate_admin() {
     );
     assert!(!page("").await.contains("A &quot;"));
     assert_eq!(c.get(format!("{public}/preview/1-5.png")).send().await.unwrap().status(), 404, "hidden");
+    assert_eq!(c.get(format!("{public}/tarina.png")).send().await.unwrap().status(), 404, "hidden");
     assert_eq!(json(format!("{public}/api/cooks")).await, json!([]));
     assert_eq!(c.get(format!("{public}/api/cooks/1/history")).send().await.unwrap().status(), 404);
     assert_eq!(json(format!("{admin}/hallinta/api/cooks")).await[0]["notes"], "salainen");
