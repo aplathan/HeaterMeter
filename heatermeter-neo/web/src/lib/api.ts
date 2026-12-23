@@ -165,6 +165,15 @@ export function send<T>(method: string, path: string, body?: unknown): Promise<T
 
 export const post = <T>(path: string, body?: unknown) => send<T>('POST', path, body)
 
+/** Import an old LinkMeter .rrd file as a cook. */
+export function importRrd(file: File) {
+  const form = new FormData()
+  form.append('rrd', file)
+  return fetch('/api/v2/sessions/import', { method: 'POST', body: form, credentials: 'same-origin' }).then((r) =>
+    handle<{ id: number; samples: number }>(r),
+  )
+}
+
 /** Write HeaterMeter settings (`/set?k=v` for each entry). */
 export function setValues(vals: Record<string, string | number>) {
   const body: Record<string, string> = {}

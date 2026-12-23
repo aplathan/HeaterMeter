@@ -1,7 +1,7 @@
 <script lang="ts">
   import { get, type History } from '../lib/api'
   import { live, units } from '../lib/live.svelte'
-  import { unitSymbol } from '../lib/format'
+  import { fmtDateTime, unitSymbol } from '../lib/format'
   import { t } from '../lib/i18n.svelte'
   import PitCard from '../components/PitCard.svelte'
   import ProbeCard from '../components/ProbeCard.svelte'
@@ -16,6 +16,7 @@
     ['range_all', 0],
   ]
 
+  let chart: Chart | undefined = $state()
   let range = $state(loadRange())
   let history = $state<History | null>(null)
   let loadedSession = $state<number | null | undefined>(undefined)
@@ -68,7 +69,7 @@
     <PitCard {status} {unit} lidtrack={live.info?.lidtrack_enabled ?? false} />
     <div class="probes">
       {#each food as { p, i } (i)}
-        <ProbeCard probe={p} index={i} {unit} {now} color={COLORS[i]} />
+        <ProbeCard probe={p} index={i} {unit} {now} color={COLORS[i]} noise={status?.adc?.[5 - i] ?? null} />
       {/each}
     </div>
   </div>
@@ -80,9 +81,10 @@
         {#each RANGES as [k, s] (k)}
           <button class="small" class:sel={range === s} onclick={() => setRange(s)}>{t(k as 'range_1h')}</button>
         {/each}
+        <button class="small" onclick={() => chart?.savePng(`HeaterMeter ${fmtDateTime(now)}`)}>{t('save_png')}</button>
       </div>
     </div>
-    <Chart {history} {names} {unit} {status} tick={live.tick} window={range} />
+    <Chart bind:this={chart} {history} {names} {unit} {status} tick={live.tick} window={range} />
   </section>
 
   {#if live.pidint}

@@ -43,6 +43,7 @@ pub fn routes(app: &AppRef) -> Router<AppRef> {
         .route("/reboot", post(reboot))
         .route("/toast", post(toast))
         .route("/sessions/new", post(session_new))
+        .route("/sessions/import", post(session_import))
         .route("/sessions/{id}", patch(session_rename).delete(session_delete))
         .route("/sessions/{id}/continue", post(session_continue))
         .route("/settings", get(settings_get).patch(settings_patch))
@@ -234,6 +235,33 @@ async fn session_new(State(app): State<AppRef>) -> R {
         Ok(()) => Json(json!({ "ok": true })).into_response(),
         Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
+}
+
+/// Import an old LinkMeter database: multipart field `rrd`, the file name
+/// becomes the name of the cook.
+async fn session_import(State(app): State<AppRef>, mut mp: Multipart) -> R {
+    while let Ok(Some(field)) = mp.next_field().await {
+        if field.name() != Some("rrd") {
+            continue;
+        }
+        let file = field.file_name().unwrap_or("").to_string();
+        let name: String = file.strip_suffix(".rrd").unwrap_or(&file).chars().take(80).collect();
+        let data = match field.bytes().await {
+            Ok(d) => d,
+            Err(e) => return err(StatusCode::BAD_REQUEST, e.to_string()),
+        };
+        let samples = match crate::rrd::read(&data) {
+            Ok(s) if s.is_empty() => return err(StatusCode::BAD_REQUEST, "the file has no data"),
+            Ok(s) => s,
+            Err(e) => return err(StatusCode::BAD_REQUEST, e),
+        };
+        return match app.storage.import(&name, &samples) {
+            Ok(Some(id)) => Json(json!({ "ok": true, "id": id, "samples": samples.len() })).into_response(),
+            Ok(None) => err(StatusCode::CONFLICT, "this cook has been imported already"),
+            Err(e) => err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+    }
+    err(StatusCode::BAD_REQUEST, "missing rrd file")
 }
 
 #[derive(Deserialize)]

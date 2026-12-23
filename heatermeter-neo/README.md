@@ -96,8 +96,10 @@ options are shown in `/usr/share/linkmeter/config.example.toml`. Command line op
 * LinkMeter settings (alarm actions, email/push, ramp, API key) can be
   imported from an OpenWrt backup:
   `sudo linkmeterd import-uci etc/config/linkmeter`.
-* Old `.rrd` archives are not imported; download them as CSV from the old
-  device first if you want to keep them.
+* Old cooks: copy the `.rrd` files from the old device (its *Archive* page has
+  a backup download; unpack the `.tar.gz`) and add them under **History →
+  Import old (.rrd)**. The files of the 32-bit OpenWrt image work as they are.
+  They keep the resolution they had: 10 s for the last hour, down to 3 min.
 * Alarm scripts (`alarm-all`, `alarm-1H`, …) go to `/etc/linkmeter/scripts/`
   and receive the same environment variables as before.
 
@@ -136,8 +138,7 @@ The new UI uses `/api/v2/*` (JSON). It is documented by
 * **Factory reset:** a reset from the HeaterMeter LCD (`$HMRC`) resets
   LinkMeter settings only, not the whole OS.
 * **Not implemented:** heatermeter.com device registration and the
-  heatermeter.com SMTP relay (configure your own SMTP server), and import
-  of old `.rrd` files.
+  heatermeter.com SMTP relay (configure your own SMTP server).
 
 ## Status
 

@@ -48,6 +48,8 @@ pub struct Simulator {
     output: f64,
     output_avg: f64,
     report_pid: bool,
+    /// ADC pin whose samples are dumped, 255 = off
+    noise_pin: i32,
     rx: String,
     /// Ambient temperature (F)
     pub ambient: f64,
@@ -100,6 +102,7 @@ impl Simulator {
             output: 0.0,
             output_avg: 0.0,
             report_pid: false,
+            noise_pin: 255,
             rx: String::new(),
             ambient: 70.0,
             time_scale: 1.0,
@@ -277,13 +280,32 @@ impl Simulator {
                 encode_line(&self.alarm_line())
             }
             "tp" => {
-                let mut a = [i32::from(self.report_pid), -1];
+                let mut a = [i32::from(self.report_pid), self.noise_pin];
                 Self::csv_i(v, &mut a);
                 self.report_pid = a[0] == 1;
+                self.noise_pin = a[1];
                 String::new()
             }
             _ => String::new(),
         }
+    }
+
+    /// ADC samples in the firmware's differential encoding (`adcDump`):
+    /// `.` = same, `+`/`-` = one up/down, `+N`/`-N` = more.
+    fn noise_dump(&self) -> String {
+        let (mut last, mut s) = (0i32, String::new());
+        for i in 0..64 {
+            let hum = (f64::from(i) * 0.41).sin() * 2.5;
+            let v = 400 + self.noise_pin * 60 + (hum + (self.seconds as f64 + f64::from(i * 7)).sin()).round() as i32;
+            match v - last {
+                0 => s.push('.'),
+                1 => s.push('+'),
+                -1 => s.push('-'),
+                d => s.push_str(&format!("{d:+}")),
+            }
+            last = v;
+        }
+        s
     }
 
     fn pid_line(&self) -> String {
@@ -441,6 +463,9 @@ impl Simulator {
         }
         if self.seconds % 4 == 1 {
             out.push_str(&encode_line("HMAR,3,2,2,3,4,2"));
+        }
+        if (0..6).contains(&self.noise_pin) && self.seconds.is_multiple_of(5) {
+            out.push_str(&encode_line(&format!("HMND,{}", self.noise_dump())));
         }
         if self.report_pid {
             out.push_str(&encode_line(&format!(

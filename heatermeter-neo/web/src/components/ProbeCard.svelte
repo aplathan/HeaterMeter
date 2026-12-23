@@ -3,6 +3,7 @@
   import { setValues } from '../lib/api'
   import { eta, fmtTemp, fmtTime } from '../lib/format'
   import { t } from '../lib/i18n.svelte'
+  import { link } from '../lib/router.svelte'
   import Modal from './Modal.svelte'
 
   let {
@@ -11,7 +12,8 @@
     unit,
     now,
     color,
-  }: { probe: ProbeStatus; index: number; unit: string; now: number; color: string } = $props()
+    noise = null,
+  }: { probe: ProbeStatus; index: number; unit: string; now: number; color: string; noise?: number | null } = $props()
 
   const lo = $derived(probe.a.l)
   const hi = $derived(probe.a.h)
@@ -51,6 +53,9 @@
   <div class="head">
     <span class="dot"></span>
     <h3>{probe.n}</h3>
+    {#if probe.c != null && noise !== null && noise >= 5}
+      <a class="chip noise" href="/settings/system" use:link title={t('noise')}>±{noise}</a>
+    {/if}
     {#if rf !== undefined}
       <span class="chip" title="RF">{rf === 0 ? 'RF ✕' : `RF ${rf.s}${rf.b ? ' 🔋' : ''}`}</span>
     {/if}
@@ -121,6 +126,9 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+  .noise {
+    color: var(--danger);
   }
   .dot {
     width: 10px;

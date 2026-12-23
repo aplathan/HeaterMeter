@@ -10,6 +10,7 @@ mod discovery;
 mod firmware;
 mod http;
 mod notify;
+mod rrd;
 mod storage;
 mod wifi;
 

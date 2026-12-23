@@ -196,6 +196,61 @@
     else applyWindow()
   }
 
+  /** Save what the chart shows now, with a title and a legend, as a PNG. */
+  export function savePng(title: string) {
+    if (!plot) return
+    const src = plot.ctx.canvas
+    const px = src.width / plot.width // device pixels per CSS pixel
+    const pad = 14 * px
+    const line = 20 * px
+    const shown = plot.series.filter((s, i) => i > 0 && i < 7 && s.show && data[i].some((v) => v !== null))
+    const c = document.createElement('canvas')
+    const g = c.getContext('2d')!
+    const font = (weight: number, size: number) => `${weight} ${size * px}px ${css('--font')}`
+    // lay the legend out first, to know the height
+    g.font = font(400, 12)
+    const width = src.width + 2 * pad
+    let x = pad
+    let row = 0
+    const legend = shown.map((s) => {
+      const label = String(s.label)
+      const w = g.measureText(label).width + 34 * px
+      if (x > pad && x + w > width - pad) {
+        x = pad
+        row++
+      }
+      const at = { label, color: s.stroke as unknown, x, row }
+      x += w
+      return at
+    })
+    c.width = width
+    c.height = src.height + 3 * pad + line * (row + 2)
+    g.fillStyle = css('--surface')
+    g.fillRect(0, 0, c.width, c.height)
+    g.fillStyle = css('--text')
+    g.font = font(600, 15)
+    g.fillText(title, pad, pad + 14 * px)
+    const top = pad + line + pad / 2
+    g.drawImage(src, pad, top)
+    g.font = font(400, 12)
+    for (const l of legend) {
+      const y = top + src.height + pad + l.row * line
+      // uPlot turns `stroke` into a function
+      g.fillStyle = typeof l.color === 'function' ? l.color(plot, 0) : String(l.color)
+      g.fillRect(l.x, y, 12 * px, 12 * px)
+      g.fillStyle = css('--text')
+      g.fillText(l.label, l.x + 18 * px, y + 11 * px)
+    }
+    c.toBlob((blob) => {
+      if (!blob) return
+      const a = document.createElement('a')
+      a.href = URL.createObjectURL(blob)
+      a.download = `${title.replace(/[\\/:*?"<>|]+/g, '-')}.png`
+      a.click()
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000)
+    }, 'image/png')
+  }
+
   /** Double click: back to the selected time range (uPlot shows everything). */
   function unzoom() {
     zoomed = false

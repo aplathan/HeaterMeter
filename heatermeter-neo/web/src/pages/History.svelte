@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { get, post, send, type History, type Session } from '../lib/api'
+  import { get, importRrd, post, send, type History, type Session } from '../lib/api'
   import { live, units, refreshInfo } from '../lib/live.svelte'
   import { fmtDateTime, fmtDuration, unitSymbol } from '../lib/format'
   import { t } from '../lib/i18n.svelte'
+  import { action } from '../lib/settings.svelte'
   import Chart from '../components/Chart.svelte'
 
   let sessions = $state<Session[]>([])
@@ -10,6 +11,8 @@
   let history = $state<History | null>(null)
   let editing = $state<number | null>(null)
   let editName = $state('')
+  let chart: Chart | undefined = $state()
+  const importAct = action()
 
   async function loadSessions() {
     sessions = await get<Session[]>('/sessions')
@@ -42,6 +45,26 @@
     await post('/sessions/new')
     await refreshInfo()
     await loadSessions()
+  }
+
+  async function importFiles(input: HTMLInputElement) {
+    const files = [...(input.files ?? [])]
+    input.value = ''
+    await importAct.run(async () => {
+      const failed: string[] = []
+      let last: number | null = null
+      for (const f of files) {
+        try {
+          last = (await importRrd(f)).id
+        } catch (e) {
+          failed.push(`${f.name}: ${(e as Error).message}`)
+        }
+      }
+      await loadSessions()
+      if (last !== null) await select(last)
+      if (failed.length) throw new Error(failed.join('\n'))
+      return `${files.length} ${t('imported')}`
+    })
   }
 
   async function cont(s: Session) {
@@ -88,6 +111,11 @@
         <li class="muted">{t('no_data')}</li>
       {/each}
     </ul>
+    <label class="btn small import" class:busy={importAct.busy}>
+      {importAct.busy ? '…' : t('import_rrd')}
+      <input type="file" accept=".rrd" multiple disabled={importAct.busy} onchange={(e) => importFiles(e.currentTarget)} />
+    </label>
+    {#if importAct.msg}<p class="small msg" class:err={!importAct.ok}>{importAct.msg}</p>{/if}
   </section>
 
   <section class="card view">
@@ -101,6 +129,7 @@
         </div>
         <div class="row">
           <a class="btn small" href={`/api/v2/sessions/${sel.id}/csv`} download>{t('download_csv')}</a>
+          <button class="small" onclick={() => chart?.savePng(`${sel.name || t('untitled')} ${fmtDateTime(sel.started)}`)}>{t('save_png')}</button>
           <button class="small" onclick={() => { editing = sel.id; editName = sel.name }}>{t('rename')}</button>
           {#if !sel.current}
             <button class="small" onclick={() => cont(sel)}>{t('continue_session')}</button>
@@ -108,7 +137,7 @@
           <button class="small ghost" onclick={() => remove(sel)}>{t('delete')}</button>
         </div>
       </div>
-      <Chart {history} {names} {unit} height={420} />
+      <Chart bind:this={chart} {history} {names} {unit} height={420} />
     {:else}
       <div class="muted">{t('no_data')}</div>
     {/if}
@@ -154,6 +183,26 @@
   }
   .small {
     font-size: 0.82rem;
+  }
+  .import {
+    margin-top: 12px;
+    position: relative;
+  }
+  .import input {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .import:focus-within {
+    outline: 2px solid var(--accent);
+  }
+  .msg {
+    white-space: pre-line;
+    margin: 8px 0 0;
+  }
+  .err {
+    color: var(--danger);
   }
   .view {
     min-width: 0;

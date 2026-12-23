@@ -4,6 +4,8 @@
   import { t } from '../../lib/i18n.svelte'
   import { action, daemon, loadSettings, saveSettings } from '../../lib/settings.svelte'
   import { fmtDuration } from '../../lib/format'
+  import Noise from '../../components/Noise.svelte'
+  import QrCode from '../../components/QrCode.svelte'
 
   let current = $state('')
   let newPw = $state('')
@@ -12,6 +14,7 @@
   const cssAct = action()
   const sysAct = action()
   const calAct = action()
+  let showQr = $state(false)
   let peaks = $state('')
   let fit = $state('')
   let calRunning = $state(false)
@@ -73,9 +76,13 @@
   <section class="card">
     <div class="card-head">
       <h2>{t('api_key')}</h2>
-      <button class="small" onclick={regen}>{t('regenerate')}</button>
+      <div class="row">
+        <button class="small" onclick={() => (showQr = !showQr)}>{showQr ? t('hide_qr') : t('show_qr')}</button>
+        <button class="small" onclick={regen}>{t('regenerate')}</button>
+      </div>
     </div>
     <code class="key">{s.api.key}</code>
+    {#if showQr}<div class="gap"><QrCode text={s.api.key} /></div>{/if}
     <div class="row gap">
       <label class="check"><input type="checkbox" bind:checked={s.api.disabled} onchange={() => apiAct.run(() => saveSettings('api'))} /> {t('api_disabled')}</label>
       <label class="check"><input type="checkbox" bind:checked={s.api.allowcors} onchange={() => apiAct.run(() => saveSettings('api'))} /> {t('allow_cors')}</label>
@@ -109,6 +116,8 @@
   {#if calAct.msg}<p class:err={!calAct.ok}>{calAct.msg}</p>{/if}
   {#if fit}<pre class="log">{fit}</pre>{/if}
 </section>
+
+<Noise />
 
 <section class="card">
   <div class="card-head">

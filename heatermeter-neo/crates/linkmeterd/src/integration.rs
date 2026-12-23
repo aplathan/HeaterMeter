@@ -230,6 +230,7 @@ async fn admin_endpoints_need_login() {
         ("GET", "settings"),
         ("POST", "reboot"),
         ("POST", "sessions/new"),
+        ("POST", "sessions/import"),
         ("DELETE", "sessions/1"),
         ("POST", "sessions/1/continue"),
         ("POST", "apikey/regenerate"),
@@ -352,4 +353,48 @@ async fn simulate_does_not_change_the_config_file() {
     assert_eq!(saved.daemon.data_dir, before.daemon.data_dir);
     assert_eq!(saved.firmware, before.firmware);
     assert_eq!(saved.wifi, before.wifi);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn imports_old_rrd() {
+    let (app, addr, _dir) = start().await;
+    let rrd = include_bytes!("../testdata/lm-32bit.rrd");
+    let send = |data: Vec<u8>| {
+        let mut b =
+            b"--XX\r\nContent-Disposition: form-data; name=\"rrd\"; filename=\"Kylki 2019.rrd\"\r\n\r\n".to_vec();
+        b.extend(data);
+        b.extend(b"\r\n--XX--\r\n");
+        reqwest::Client::new()
+            .post(format!("http://{addr}/api/v2/sessions/import"))
+            .header("content-type", "multipart/form-data; boundary=XX")
+            .body(b)
+            .send()
+    };
+    assert_eq!(send(rrd.to_vec()).await.unwrap().status(), 200);
+    assert_eq!(send(rrd.to_vec()).await.unwrap().status(), 409);
+    assert_eq!(send(b"junk".to_vec()).await.unwrap().status(), 400);
+    let list = app.storage.sessions().unwrap();
+    let s = list.iter().find(|s| s.name == "Kylki 2019").expect("imported cook");
+    assert!(!s.current);
+    assert_eq!(s.last, 1_700_000_900);
+}
+
+/// The noise dump request reaches HeaterMeter and its samples come back.
+#[tokio::test(flavor = "multi_thread")]
+async fn noise_dump_events() {
+    let (app, _addr, _dir) = start().await;
+    let mut rx = app.device.subscribe();
+    app.device.set("tp", ",5").unwrap();
+    let got = tokio::time::timeout(std::time::Duration::from_secs(12), async {
+        loop {
+            if let Ok(e) = rx.recv().await
+                && e.name == "noisedump"
+            {
+                return e.data.to_string();
+            }
+        }
+    })
+    .await
+    .expect("noise dump");
+    assert!(got.starts_with("\"+"), "{got}");
 }

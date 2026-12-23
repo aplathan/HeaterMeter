@@ -131,7 +131,9 @@ impl Storage {
     fn init(conn: Connection, gap_hours: u32) -> DbResult<Storage> {
         conn.execute_batch(SCHEMA)?;
         let latest: Option<(i64, i64)> = conn
-            .query_row("SELECT id, last FROM sessions ORDER BY id DESC LIMIT 1", [], |r| Ok((r.get(0)?, r.get(1)?)))
+            .query_row("SELECT id, last FROM sessions ORDER BY last DESC, id DESC LIMIT 1", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
             .optional()?;
         Ok(Storage {
             inner: Arc::new(Mutex::new(Inner {
@@ -227,7 +229,7 @@ impl Storage {
         let cur = g.current;
         let mut st = g.conn.prepare(
             "SELECT s.id, s.name, s.started, s.last, (SELECT count(*) FROM samples WHERE session=s.id)
-             FROM sessions s ORDER BY s.id DESC",
+             FROM sessions s ORDER BY s.started DESC, s.id DESC",
         )?;
         let rows = st.query_map([], |r| {
             Ok(SessionInfo {
@@ -240,6 +242,27 @@ impl Storage {
             })
         })?;
         rows.collect()
+    }
+
+    /// Store a finished cook recorded elsewhere. Returns `None` if a session
+    /// with the same time range exists already (imported before).
+    pub fn import(&self, name: &str, samples: &[Sample]) -> DbResult<Option<i64>> {
+        let (Some(first), Some(last)) = (samples.first(), samples.last()) else { return Ok(None) };
+        let g = self.lock();
+        let tx = g.conn.unchecked_transaction()?;
+        let range = params![first.time, last.time];
+        if tx.query_row("SELECT 1 FROM sessions WHERE started=?1 AND last=?2", range, |_| Ok(())).optional()?.is_some()
+        {
+            return Ok(None);
+        }
+        tx.execute(
+            "INSERT INTO sessions(name, started, last) VALUES (?1, ?2, ?3)",
+            params![name, first.time, last.time],
+        )?;
+        let id = tx.last_insert_rowid();
+        insert_samples(&tx, id, samples)?;
+        tx.commit()?;
+        Ok(Some(id))
     }
 
     pub fn rename(&self, id: i64, name: &str) -> DbResult<bool> {
@@ -353,6 +376,17 @@ impl Storage {
     }
 }
 
+fn insert_samples(conn: &Connection, session: i64, samples: &[Sample]) -> DbResult<()> {
+    let mut st = conn.prepare_cached(
+        "INSERT OR REPLACE INTO samples(session,t,sp,t0,t1,t2,t3,out,fan,servo) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+    )?;
+    for s in samples {
+        let [t0, t1, t2, t3] = s.temps;
+        st.execute(params![session, s.time, s.sp, t0, t1, t2, t3, s.out, s.fan, s.servo])?;
+    }
+    Ok(())
+}
+
 fn flush_locked(g: &mut Inner) -> DbResult<()> {
     if g.pending.is_empty() {
         return Ok(());
@@ -364,16 +398,7 @@ fn flush_locked(g: &mut Inner) -> DbResult<()> {
     let pending = std::mem::take(&mut g.pending);
     let snapshot = g.config_snapshot.clone();
     let tx = g.conn.unchecked_transaction()?;
-    {
-        let mut st = tx.prepare_cached(
-            "INSERT OR REPLACE INTO samples(session,t,sp,t0,t1,t2,t3,out,fan,servo) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
-        )?;
-        for s in &pending {
-            st.execute(params![
-                id, s.time, s.sp, s.temps[0], s.temps[1], s.temps[2], s.temps[3], s.out, s.fan, s.servo
-            ])?;
-        }
-    }
+    insert_samples(&tx, id, &pending)?;
     let last = pending.last().map(|s| s.time).unwrap_or(g.current_last);
     tx.execute(
         "UPDATE sessions SET last=max(last, ?2), config=coalesce(?3, config) WHERE id=?1",
@@ -439,6 +464,26 @@ mod tests {
         // the gap rule applies again afterwards
         s.add(sample(1000 + 96 * 3600, 150.0));
         assert_eq!(s.sessions().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn import_old_cook() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("h.db");
+        let s = Storage::open(&db, 6).unwrap();
+        s.add(sample(1_700_000_000, 200.0));
+        s.flush().unwrap();
+        let current = s.current_session();
+        let old: Vec<Sample> = (0..5).map(|i| sample(1_600_000_000 + i * 10, 100.0)).collect();
+        let id = s.import("Brisket", &old).unwrap().expect("imported");
+        assert_eq!(s.import("Brisket", &old).unwrap(), None, "same cook twice");
+        let list = s.sessions().unwrap();
+        assert_eq!(list.iter().map(|x| x.id).collect::<Vec<_>>(), [current.unwrap(), id], "newest cook first");
+        assert_eq!((list[1].name.as_str(), list[1].samples), ("Brisket", 5));
+        // recording goes on in the newest cook, also after a restart
+        assert_eq!(s.current_session(), current);
+        drop(s);
+        assert_eq!(Storage::open(&db, 6).unwrap().current_session(), current);
     }
 
     #[test]

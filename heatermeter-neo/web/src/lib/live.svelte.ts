@@ -1,6 +1,7 @@
 // Global live state: status stream, device config and daemon info.
 
 import { get, setUnauthorizedHandler, type DeviceConfig, type Info, type Status } from './api'
+import { decodeNoise } from './noise'
 
 export interface LogLine {
   time: number
@@ -22,6 +23,8 @@ export const live = $state({
   streamOk: false,
   log: [] as LogLine[],
   pidint: null as PidInternals | null,
+  /** Latest ADC samples of the input chosen in the diagnostics */
+  noise: [] as number[],
   /** Incremented on each new status, used by charts to append points */
   tick: 0,
   loginOpen: false,
@@ -60,6 +63,9 @@ function connect() {
   es.addEventListener('log', (e) => {
     const { msg } = JSON.parse((e as MessageEvent).data)
     live.log = [...live.log.slice(-49), { time: Date.now() / 1000, msg }]
+  })
+  es.addEventListener('noisedump', (e) => {
+    live.noise = decodeNoise(JSON.parse((e as MessageEvent).data))
   })
   es.addEventListener('pidint', (e) => {
     live.pidint = JSON.parse((e as MessageEvent).data)
