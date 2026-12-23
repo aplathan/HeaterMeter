@@ -1,5 +1,6 @@
 //! linkmeterd: HeaterMeter LinkMeter daemon.
 
+mod acme;
 mod alarms;
 mod app;
 mod bootconfig;
@@ -12,6 +13,8 @@ mod http;
 mod notify;
 mod rrd;
 mod storage;
+mod tailscale;
+mod tls;
 mod wifi;
 
 use app::{App, AppRef, Overrides, settings_of};
@@ -160,8 +163,7 @@ async fn run(cfg: Config, overrides: Overrides, config_path: PathBuf) {
         }
     };
     tracing::info!("linkmeterd {} listening on http://{listen}", env!("CARGO_PKG_VERSION"));
-    let server =
-        axum::serve(listener, http::router(app.clone()).into_make_service_with_connect_info::<std::net::SocketAddr>());
+    let server = axum::serve(listener, http::router(app.clone()).into_make_service_with_connect_info::<tls::Client>());
     tokio::select! {
         r = server => {
             if let Err(e) = r {
@@ -204,6 +206,11 @@ async fn setup(mut file_cfg: Config, overrides: Overrides, config_path: PathBuf)
     tokio::spawn(discovery::ipwatch_task(app.clone()));
     if cfg.daemon.ssdp {
         tokio::spawn(discovery::ssdp_task(app.clone()));
+    }
+    tokio::spawn(tls::server_task(app.clone()));
+    tokio::spawn(acme::task(app.clone()));
+    if cfg.daemon.serial_device != "sim" {
+        tokio::spawn(tailscale::task(app.clone()));
     }
     if cfg.wifi.enabled {
         tokio::spawn(wifi::manager_task(app.clone()));

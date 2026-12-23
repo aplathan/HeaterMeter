@@ -53,6 +53,7 @@ pub fn routes(app: &AppRef) -> Router<AppRef> {
         .route("/firmware", get(firmware_info).post(firmware_post))
         .route("/wifi/status", get(wifi_status))
         .route("/unkprobe/{op}", post(unkprobe))
+        .route("/remote", get(remote))
         .merge(wifi)
         .route_layer(from_fn_with_state(app.clone(), require_admin));
 
@@ -613,6 +614,31 @@ async fn wifi_hotspot_stop(State(app): State<AppRef>) -> R {
         Ok(m) => Json(json!({ "ok": true, "message": m })).into_response(),
         Err(e) => err(StatusCode::BAD_GATEWAY, e),
     }
+}
+
+// ------------------------------------------------------------------ remote access
+
+async fn remote(State(app): State<AppRef>) -> R {
+    let t = app.config().tls;
+    let cert = app.tls.info();
+    let ts = crate::tailscale::status().await;
+    Json(json!({
+        "https": {
+            "enabled": t.enabled,
+            "fqdn": t.fqdn,
+            "ready": crate::tls::ready(&app),
+            "expires": cert.map(|c| c.not_after),
+            "automatic": !t.cloudflare_token.is_empty(),
+            "staging": t.staging,
+            "error": app.tls.last_error(),
+        },
+        "tailscale": {
+            "status": ts,
+            "joining": !app.config().tailscale.auth_key.is_empty(),
+            "error": app.tailscale_error.lock().map(|e| e.clone()).unwrap_or_default(),
+        },
+    }))
+    .into_response()
 }
 
 // ------------------------------------------------------------------ auth

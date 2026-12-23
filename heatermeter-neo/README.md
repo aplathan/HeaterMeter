@@ -67,9 +67,18 @@ computer. Settings in it are applied at the next boot:
 | `timezone` | Time zone |
 | `units` | `C` or `F` |
 | `ap_ssid`, `ap_password` | Fallback access point name and password |
+| `fqdn` | Full name of the device; turns HTTPS on |
+| `cloudflare_api_token` | For the Let's Encrypt certificate and the DNS record |
+| `dns_address` | Where the name points to: `lan` (default), `tailscale` or `off` |
+| `letsencrypt_email`, `letsencrypt_staging` | Contact address; `yes` = use the test CA |
+| `tailscale_auth_key` | Join this Tailscale network |
 
 Passwords are removed from the file once applied. Other values are only
 applied again when they change. Lines starting with `#` are comments.
+
+To keep your settings for the next card, store them in
+`local/heatermeter.txt` (ignored by git) and run `packaging/prepare-sd.sh`
+after writing the image.
 
 **Option 2: the built-in access point.**
 * **When it starts:** if no network is reachable about a minute after boot,
@@ -88,6 +97,36 @@ Configuration lives in `/etc/linkmeter/config.toml`, which the daemon creates
 on first start. Most of it is edited from the web UI. The hardware
 options are shown in `/usr/share/linkmeter/config.example.toml`. Command line options such as
 `--simulate` apply to that run only and are not saved. History is stored in `/var/lib/linkmeter/history.db`.
+
+### HTTPS
+
+With `fqdn` and `cloudflare_api_token` set, the device gets a Let's Encrypt
+certificate through the DNS-01 challenge, so no ports have to be opened. It
+renews the certificate when a third of its lifetime is left and starts using
+the new one without a restart. The token needs *Zone / Zone / Read* and
+*Zone / DNS / Edit* for that one zone.
+
+The device also creates an `A` record for the name and keeps it up to date. A
+record it did not create itself is never changed. Note that with `lan` your
+private address (e.g. 192.168.1.20) is visible in public DNS, and that some
+routers drop such answers ("DNS rebind protection"): allow the name there.
+
+* `http://<fqdn>/` redirects to HTTPS. HTTP stays available under the other
+  names and for `/luci/*`, because MeterMonitor and SMUSHI do not support TLS.
+* Without a token, `fullchain.pem` and `key.pem` in
+  `/var/lib/linkmeter/tls/` are served.
+* Let's Encrypt issues at most five certificates a week for the same name, and
+  a rewritten SD card needs a new one. Use `letsencrypt_staging = yes` while
+  experimenting.
+
+### Tailscale
+
+The image contains Tailscale. The auth key is used once and then forgotten,
+and automatic updates are turned on. Unless the key has a tag, disable key
+expiry for the device in the admin console, or it drops off after 180 days.
+Everybody your access rules allow can reach the web UI over Tailscale.
+
+The state of both is shown under **Settings → Network**.
 
 ### Migrating from the OpenWrt LinkMeter
 

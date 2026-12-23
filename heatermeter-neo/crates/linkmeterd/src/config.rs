@@ -19,6 +19,86 @@ pub struct Config {
     pub firmware: FirmwareConfig,
     pub ui: UiConfig,
     pub wifi: WifiConfig,
+    pub tls: TlsConfig,
+    pub tailscale: TailscaleConfig,
+}
+
+/// Which address the DNS name of the device points to.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum DnsAddress {
+    /// The home network address: works at home for every device
+    #[default]
+    Lan,
+    /// The Tailscale address: works anywhere, for devices in the tailnet
+    Tailscale,
+    /// Do not touch the record
+    Off,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TlsConfig {
+    pub enabled: bool,
+    pub listen: String,
+    /// Name in the certificate, e.g. `grill.example.com`
+    pub fqdn: String,
+    /// API token with Zone:Read and DNS:Edit; empty = no Let's Encrypt
+    pub cloudflare_token: String,
+    /// Contact for Let's Encrypt (optional)
+    pub email: String,
+    /// Use the Let's Encrypt test CA (browsers do not trust it)
+    pub staging: bool,
+    pub dns_address: DnsAddress,
+    /// Time for a new DNS record to spread before it is checked
+    pub dns_wait_secs: u64,
+    /// Other ACME server and its CA certificate, for testing
+    pub acme_directory: Option<String>,
+    pub acme_root: Option<PathBuf>,
+    pub cloudflare_api: String,
+}
+
+impl Default for TlsConfig {
+    fn default() -> Self {
+        TlsConfig {
+            enabled: false,
+            listen: "0.0.0.0:443".into(),
+            fqdn: String::new(),
+            cloudflare_token: String::new(),
+            email: String::new(),
+            staging: false,
+            dns_address: DnsAddress::Lan,
+            dns_wait_secs: 30,
+            acme_directory: None,
+            acme_root: None,
+            cloudflare_api: "https://api.cloudflare.com/client/v4".into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct TailscaleConfig {
+    /// Used once to join the network, then cleared
+    pub auth_key: String,
+    /// Other control server (Headscale)
+    pub login_server: Option<String>,
+}
+
+/// Write a file only its owner can read, replacing the old one in one step.
+/// Synced, because the power may be cut at any time.
+pub fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("tmp");
+    let _ = std::fs::remove_file(&tmp);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut f = opts.open(&tmp)?;
+    f.write_all(data)?;
+    f.sync_all()?;
+    std::fs::rename(tmp, path)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -336,21 +416,7 @@ impl Config {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir)?;
         }
-        let tmp = path.with_extension("toml.tmp");
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600); // holds passwords
-        }
-        {
-            use std::io::Write;
-            let mut f = opts.open(&tmp)?;
-            f.write_all(s.as_bytes())?;
-            f.sync_all()?; // the power may be cut at any time
-        }
-        std::fs::rename(tmp, path)
+        write_private(path, s.as_bytes())
     }
 
     /// Back to defaults, keeping what describes the installation itself.
@@ -360,6 +426,8 @@ impl Config {
         self.firmware = old.firmware;
         self.wifi.enabled = old.wifi.enabled;
         self.wifi.interface = old.wifi.interface;
+        self.tls = old.tls;
+        self.tailscale = old.tailscale;
         self.api.key = crate::app::random_hex(16);
     }
 

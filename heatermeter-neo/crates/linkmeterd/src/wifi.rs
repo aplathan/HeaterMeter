@@ -251,14 +251,8 @@ async fn has_saved_networks() -> bool {
 }
 
 /// Any IPv4 connectivity other than the access point itself.
-fn online() -> bool {
-    if_addrs::get_if_addrs()
-        .map(|a| {
-            a.iter().any(|i| {
-                !i.is_loopback() && !is_ap_client(i.ip()) && matches!(i.ip(), IpAddr::V4(v4) if !v4.is_link_local())
-            })
-        })
-        .unwrap_or(false)
+pub fn online() -> bool {
+    crate::app::lan_ipv4().into_iter().any(|ip| !is_ap_client(ip.into()))
 }
 
 /// Number of stations associated with the access point (needs `iw`).

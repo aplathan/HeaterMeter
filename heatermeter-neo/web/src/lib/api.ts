@@ -116,6 +116,23 @@ export interface Settings {
   wifi: { enabled: boolean; interface: string; fallback_ap: boolean; ap_ssid: string; ap_password: string }
 }
 
+export interface Remote {
+  https: {
+    enabled: boolean
+    fqdn: string
+    ready: boolean
+    expires: number | null
+    automatic: boolean
+    staging: boolean
+    error: string | null
+  }
+  tailscale: {
+    status: { installed: boolean; state: string; name: string | null; ip: string | null; key_expiry: string | null }
+    joining: boolean
+    error: string | null
+  }
+}
+
 export interface WifiNetwork {
   ssid: string
   signal: number

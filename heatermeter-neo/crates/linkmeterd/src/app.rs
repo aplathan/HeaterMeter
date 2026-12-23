@@ -4,6 +4,7 @@ use crate::config::Config;
 use crate::device::Device;
 use crate::storage::Storage;
 use lm_core::Settings;
+use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
@@ -49,6 +50,8 @@ pub struct App {
     pub flash_lock: tokio::sync::Mutex<()>,
     pub uuid: String,
     pub wifi: crate::wifi::WifiState,
+    pub tls: crate::tls::TlsState,
+    pub tailscale_error: std::sync::Mutex<Option<String>>,
 }
 
 pub type AppRef = Arc<App>;
@@ -72,6 +75,8 @@ impl App {
             flash_lock: tokio::sync::Mutex::new(()),
             uuid,
             wifi: Default::default(),
+            tls: Default::default(),
+            tailscale_error: Default::default(),
         }
     }
 
@@ -136,19 +141,52 @@ pub fn hostname() -> String {
         .unwrap_or_else(|| "heatermeter".into())
 }
 
-/// Primary IPv4 address (first non-loopback, preferring wired/wifi).
+/// IPv4 addresses of the local network, wired first. Tailscale is left out:
+/// it has an address even when there is no network at all.
+pub fn lan_ipv4() -> Vec<Ipv4Addr> {
+    let mut found: Vec<(u8, Ipv4Addr)> = if_addrs::get_if_addrs()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|a| match a.ip() {
+            IpAddr::V4(ip) if is_lan(&a.name, ip) => Some((interface_rank(&a.name), ip)),
+            _ => None,
+        })
+        .collect();
+    found.sort_by_key(|(rank, _)| *rank);
+    found.into_iter().map(|(_, ip)| ip).collect()
+}
+
+fn is_lan(interface: &str, ip: Ipv4Addr) -> bool {
+    let [a, b, ..] = ip.octets();
+    let carrier_nat = a == 100 && (64..128).contains(&b); // the range Tailscale uses
+    !ip.is_loopback() && !ip.is_link_local() && !(interface.starts_with("tailscale") || carrier_nat)
+}
+
+fn interface_rank(name: &str) -> u8 {
+    if name.starts_with('e') {
+        0
+    } else if name.starts_with("wl") {
+        1
+    } else {
+        2
+    }
+}
+
+/// Address to show and announce.
 pub fn primary_ip() -> Option<String> {
-    let addrs = if_addrs::get_if_addrs().ok()?;
-    let mut v4: Vec<_> = addrs.into_iter().filter(|a| !a.is_loopback() && a.ip().is_ipv4()).collect();
-    v4.sort_by_key(|a| {
-        let n = a.name.as_str();
-        if n.starts_with("eth") || n.starts_with("en") {
-            0
-        } else if n.starts_with("wlan") || n.starts_with("wl") {
-            1
-        } else {
-            2
-        }
-    });
-    v4.first().map(|a| a.ip().to_string())
+    lan_ipv4().first().map(Ipv4Addr::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tailscale_is_not_a_local_network() {
+        assert!(is_lan("wlan0", Ipv4Addr::new(192, 168, 1, 20)));
+        assert!(!is_lan("tailscale0", Ipv4Addr::new(100, 101, 102, 103)));
+        assert!(!is_lan("tun0", Ipv4Addr::new(100, 64, 0, 1)));
+        assert!(!is_lan("wlan0", Ipv4Addr::new(169, 254, 3, 4)));
+        assert!(!is_lan("lo", Ipv4Addr::LOCALHOST));
+    }
 }

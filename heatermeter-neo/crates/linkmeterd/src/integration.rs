@@ -84,8 +84,10 @@ async fn captive_portal_redirects_ap_clients() {
             .header("host", host)
             .body(axum::body::Body::empty())
             .unwrap();
-        r.extensions_mut()
-            .insert(axum::extract::ConnectInfo::<std::net::SocketAddr>(format!("{ip}:5000").parse().unwrap()));
+        r.extensions_mut().insert(axum::extract::ConnectInfo(tls::Client {
+            addr: format!("{ip}:5000").parse().unwrap(),
+            https: false,
+        }));
         r
     };
     // AP not running: nothing special
@@ -236,6 +238,7 @@ async fn admin_endpoints_need_login() {
         ("POST", "apikey/regenerate"),
         ("GET", "firmware"),
         ("POST", "firmware"),
+        ("GET", "remote"),
         ("GET", "wifi/status"),
         ("GET", "wifi/scan"),
         ("POST", "wifi/hotspot"),
@@ -397,4 +400,165 @@ async fn noise_dump_events() {
     .await
     .expect("noise dump");
     assert!(got.starts_with("\"+"), "{got}");
+}
+
+fn self_signed(dir: &std::path::Path, name: &str) -> String {
+    let c = rcgen::generate_simple_self_signed([name.to_string()]).unwrap();
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join("fullchain.pem"), c.cert.pem()).unwrap();
+    std::fs::write(dir.join("key.pem"), c.signing_key.serialize_pem()).unwrap();
+    c.cert.pem()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn https_with_certificate_on_disk() {
+    let (app, _addr, _dir) = start().await;
+    let fqdn = "grill.example.com";
+    let port = |a: std::net::SocketAddr| a.port();
+    let https = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
+    // plain HTTP with connection info, as in run()
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let http_addr = l.local_addr().unwrap();
+    let service = http::router(app.clone()).into_make_service_with_connect_info::<tls::Client>();
+    tokio::spawn(axum::serve(l, service).into_future());
+    let client = |pem: Option<String>| {
+        let mut b = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .resolve(fqdn, "127.0.0.1:0".parse().unwrap());
+        if let Some(p) = pem {
+            b = b.tls_certs_only([reqwest::Certificate::from_pem(p.as_bytes()).unwrap()]);
+        }
+        b.build().unwrap()
+    };
+
+    app.update_config(|c| {
+        c.tls.enabled = true;
+        c.tls.fqdn = fqdn.into();
+        c.tls.listen = https.to_string();
+    })
+    .unwrap();
+    // no certificate yet: HTTP must keep working
+    let url = format!("http://{fqdn}:{}/", port(http_addr));
+    assert_eq!(client(None).get(&url).send().await.unwrap().status(), 200);
+
+    let pem = self_signed(&tls::dir(&app), fqdn);
+    app.tls.load(&tls::dir(&app)).unwrap();
+    let r = client(None).get(format!("{url}settings?x=1")).send().await.unwrap();
+    assert_eq!(r.status(), 307);
+    assert_eq!(r.headers()["location"], format!("https://{fqdn}:{}/settings?x=1", port(https)));
+    // old devices and the other names stay on HTTP
+    let legacy = format!("http://{fqdn}:{}/luci/lm/hmstatus", port(http_addr));
+    assert_eq!(client(None).get(legacy).send().await.unwrap().status(), 200);
+    assert_eq!(client(None).get(format!("http://{http_addr}/")).send().await.unwrap().status(), 200);
+
+    let c = client(Some(pem));
+    let base = format!("https://{fqdn}:{}", port(https));
+    let mut up = false;
+    for _ in 0..50 {
+        up = c.get(format!("{base}/luci/lm/hmstatus")).send().await.is_ok_and(|r| r.status() == 200);
+        if up {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(up, "HTTPS does not answer");
+    // changes from our own HTTPS page are accepted, and the login cookie is Secure
+    let r = c
+        .post(format!("{base}/api/v2/auth/password"))
+        .header("origin", &base)
+        .json(&serde_json::json!({ "new": "secret1" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r.status(), 200);
+    let cookie = r.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(cookie.ends_with("; Secure"), "{cookie}");
+    let cookie = cookie.split(';').next().unwrap().to_string();
+    let r = c.post(format!("{base}/api/v2/reboot")).header("origin", &base).header("cookie", &cookie);
+    assert_eq!(r.send().await.unwrap().status(), 200);
+
+    // a renewed certificate is used without a restart
+    let pem2 = self_signed(&tls::dir(&app), fqdn);
+    app.tls.load(&tls::dir(&app)).unwrap();
+    let r = client(Some(pem2)).get(format!("{base}/luci/lm/hmstatus")).send().await;
+    assert_eq!(r.unwrap().status(), 200);
+}
+
+/// Address records: ours are updated, somebody else's are left alone.
+#[tokio::test(flavor = "multi_thread")]
+async fn dns_record_is_only_changed_if_ours() {
+    use axum::extract::{Path, State};
+    use axum::{Json, routing::get, routing::put};
+    use serde_json::{Value, json};
+    use std::sync::Mutex;
+    let (app, _addr, _dir) = start().await;
+    type Db = Arc<Mutex<Vec<Value>>>;
+    let db: Db = Default::default();
+    let ok = |v: Value| Json(json!({ "success": true, "result": v }));
+    let zones = move |q: axum::extract::RawQuery| async move {
+        // only the parent domain is a zone
+        ok(if q.0.as_deref() == Some("name=example.com") { json!([{ "id": "z1" }]) } else { json!([]) })
+    };
+    let router = axum::Router::new()
+        .route("/zones", get(zones))
+        .route(
+            "/zones/z1/dns_records",
+            get(move |State(d): State<Db>| async move { ok(json!(*d.lock().unwrap())) }).post(
+                move |State(d): State<Db>, Json(mut r): Json<Value>| async move {
+                    r["id"] = "r1".into();
+                    d.lock().unwrap().push(r.clone());
+                    ok(r)
+                },
+            ),
+        )
+        .route(
+            "/zones/z1/dns_records/{id}",
+            put(move |State(d): State<Db>, Path(id): Path<String>, Json(mut r): Json<Value>| async move {
+                r["id"] = id.into();
+                *d.lock().unwrap() = vec![r.clone()];
+                ok(r)
+            }),
+        )
+        .with_state(db.clone());
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cfg = config::TlsConfig {
+        cloudflare_api: format!("http://{}", l.local_addr().unwrap()),
+        cloudflare_token: "t".into(),
+        ..Default::default()
+    };
+    tokio::spawn(axum::serve(l, router).into_future());
+    let cf = acme::Cloudflare::new(app.http().unwrap(), &cfg);
+    let content = || db.lock().unwrap()[0]["content"].clone();
+
+    assert_eq!(cf.set_address("grill.example.com", "192.168.1.5").await, Ok(true));
+    assert_eq!(cf.set_address("grill.example.com", "192.168.1.5").await, Ok(false));
+    assert_eq!(cf.set_address("grill.example.com", "192.168.1.6").await, Ok(true));
+    assert_eq!(content(), "192.168.1.6");
+    db.lock().unwrap()[0]["comment"] = "my web server".into();
+    assert!(cf.set_address("grill.example.com", "192.168.1.7").await.is_err());
+    assert_eq!(content(), "192.168.1.6");
+    // wrong zone: a clear message instead of a guess
+    assert!(cf.set_address("grill.other.org", "192.168.1.7").await.unwrap_err().contains("Zone:Read"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn boot_config_https_and_tailscale() {
+    let (app, _addr, dir) = start().await;
+    let file = dir.path().join("heatermeter.txt");
+    let text = "fqdn = Grill.Example.com\ncloudflare_api_token = abcdefghijklmnop1234\ndns_address = lan\n\
+                tailscale_auth_key = tskey-auth-k123-abcdefgh\nletsencrypt_email = me@example.com\n";
+    std::fs::write(&file, text).unwrap();
+    let log = bootconfig::apply_file(&app, &file).await;
+    let cfg = app.config();
+    assert!(cfg.tls.enabled, "{log:?}");
+    assert_eq!(cfg.tls.fqdn, "grill.example.com");
+    assert_eq!(cfg.tls.cloudflare_token, "abcdefghijklmnop1234");
+    assert_eq!(cfg.tailscale.auth_key, "tskey-auth-k123-abcdefgh");
+    let after = std::fs::read_to_string(&file).unwrap();
+    assert!(!after.contains("abcdefghijklmnop") && !after.contains("tskey-"), "{after}");
+    assert!(!log.join(" ").contains("tskey-"), "secrets must not be logged");
+    assert!(bootconfig::apply_file(&app, &file).await.is_empty());
+    // a reset from the LCD must not cut off remote access
+    app.update_config(Config::factory_reset).unwrap();
+    assert_eq!(app.config().tls.fqdn, "grill.example.com");
 }

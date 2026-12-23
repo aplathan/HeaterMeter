@@ -2,6 +2,7 @@
   import { get, post, send, type WifiNetwork } from '../../lib/api'
   import { live } from '../../lib/live.svelte'
   import { t } from '../../lib/i18n.svelte'
+  import RemoteCard from '../../components/RemoteCard.svelte'
   import { action, daemon, saveSettings } from '../../lib/settings.svelte'
 
   interface WifiStatus {
@@ -80,6 +81,8 @@
     {/if}
   </dl>
 </section>
+
+<RemoteCard />
 
 {#if switchedUrl}
   <div class="banner info stack-banner">

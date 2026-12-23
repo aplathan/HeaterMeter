@@ -2,3 +2,6 @@ target/
 *.db
 *.db-wal
 *.db-shm
+
+# Personal settings with passwords and tokens: never commit
+/local/

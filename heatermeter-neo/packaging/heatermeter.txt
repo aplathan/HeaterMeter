@@ -50,3 +50,23 @@ units = C
 # Access point name and password (8-63 characters, empty = open network)
 ap_ssid = heatermeter
 ap_password =
+
+# --- HTTPS (valinnainen / optional) -------------------------------------------
+# Laitteen koko nimi, esim. grilli.example.com. Laite hakee nimelle Let's
+# Encrypt -sertifikaatin ja uusii sen itse, kun annat Cloudflaren API-tokenin.
+# Tokenin oikeudet: Zone / Zone / Read ja Zone / DNS / Edit, vain oma domain.
+# Full name of the device. It gets and renews a Let's Encrypt certificate by
+# itself when given a Cloudflare API token (Zone:Read and DNS:Edit).
+fqdn =
+cloudflare_api_token =
+
+# Mihin osoitteeseen nimi ohjataan Cloudflaressa: lan, tailscale tai off
+# Which address the name points to: lan, tailscale or off
+dns_address = lan
+
+# Yhteystieto Let's Encryptille, saa jättää tyhjäksi / contact, may be empty
+letsencrypt_email =
+
+# --- Tailscale (valinnainen / optional) ---------------------------------------
+# Auth key: https://login.tailscale.com/admin/settings/keys
+tailscale_auth_key =

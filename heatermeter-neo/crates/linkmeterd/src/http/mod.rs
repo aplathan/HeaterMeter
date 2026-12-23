@@ -29,7 +29,7 @@ pub fn router(app: AppRef) -> Router {
         .nest("/api/v2", api::routes(&app))
         .route("/user.css", get(user_css))
         .fallback(get(static_files))
-        .layer(axum::middleware::from_fn_with_state(app.clone(), captive_portal))
+        .layer(axum::middleware::from_fn_with_state(app.clone(), front))
         .with_state(app)
 }
 
@@ -83,33 +83,59 @@ fn unauthorized() -> Response<Body> {
     error(StatusCode::UNAUTHORIZED, "login required")
 }
 
-/// Clients on the access point network: keep the AP alive while they use it,
-/// and redirect requests for other hosts to the device (captive portal), so a
-/// phone joining the AP opens the HeaterMeter page automatically.
-async fn captive_portal(
-    State(app): State<AppRef>,
-    req: axum::extract::Request,
-    next: axum::middleware::Next,
-) -> Response<Body> {
-    let client = req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>().map(|c| c.0.ip());
-    if client.is_some_and(crate::wifi::is_ap_client) {
+/// Runs before all routes.
+///
+/// * Clients on the access point network: keep the AP alive while they use it,
+///   and redirect requests for other hosts to the device (captive portal), so a
+///   phone joining the AP opens the HeaterMeter page automatically.
+/// * Browsers opening `http://<fqdn>/` go to HTTPS. Plain HTTP stays available
+///   under the other names and for the legacy endpoints: MeterMonitor and
+///   SMUSHI do not speak TLS.
+async fn front(State(app): State<AppRef>, req: axum::extract::Request, next: axum::middleware::Next) -> Response<Body> {
+    let client = req.extensions().get::<axum::extract::ConnectInfo<crate::tls::Client>>().map(|c| c.0);
+    let https = client.is_some_and(|c| c.https);
+    let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
+    let name = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host).to_ascii_lowercase();
+    let fqdn = app.config().tls.fqdn.to_ascii_lowercase();
+    let on_ap = client.is_some_and(|c| crate::wifi::is_ap_client(c.addr.ip()));
+    if on_ap {
         app.wifi.touch_client();
         if app.wifi.ap_active() {
-            let host = req.headers().get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or("");
-            let name = host.rsplit_once(':').map(|(h, _)| h).unwrap_or(host).to_ascii_lowercase();
             let me = crate::app::hostname().to_ascii_lowercase();
             let ours = name.is_empty()
                 || name.parse::<std::net::IpAddr>().is_ok()
                 || name == "localhost"
                 || name == me
-                || name == format!("{me}.local");
+                || name == format!("{me}.local")
+                || name == fqdn;
             if !ours {
                 return axum::response::Redirect::temporary(&format!("http://{}/", crate::wifi::AP_ADDR))
                     .into_response();
             }
         }
     }
-    next.run(req).await
+    let path = req.uri().path();
+    if !https
+        && req.method() == axum::http::Method::GET
+        && !name.is_empty()
+        && name == fqdn
+        && !path.starts_with("/luci")
+        && !path.starts_with("/api")
+        && crate::tls::ready(&app)
+    {
+        let port = app.config().tls.listen.rsplit_once(':').map(|(_, p)| p.to_string()).unwrap_or_default();
+        let port = if port == "443" { String::new() } else { format!(":{port}") };
+        let to = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
+        return axum::response::Redirect::temporary(&format!("https://{fqdn}{port}{to}")).into_response();
+    }
+    let mut resp = next.run(req).await;
+    if https && let Some(c) = resp.headers().get(header::SET_COOKIE).and_then(|c| c.to_str().ok()) {
+        // a login made over HTTPS is never sent in the clear
+        if let Ok(v) = HeaderValue::from_str(&format!("{c}; Secure")) {
+            resp.headers_mut().insert(header::SET_COOKIE, v);
+        }
+    }
+    resp
 }
 
 // ------------------------------------------------------------------ helpers

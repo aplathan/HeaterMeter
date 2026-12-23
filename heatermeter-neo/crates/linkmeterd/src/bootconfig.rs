@@ -12,7 +12,8 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub const FILE_NAME: &str = "heatermeter.txt";
-const SECRETS: [&str; 3] = ["wifi_password", "admin_password", "ap_password"];
+const SECRETS: [&str; 5] =
+    ["wifi_password", "admin_password", "ap_password", "cloudflare_api_token", "tailscale_auth_key"];
 
 /// Candidate locations (Bookworm and later mount the FAT partition at /boot/firmware).
 pub fn locate() -> Option<PathBuf> {
@@ -77,6 +78,10 @@ pub fn redact(text: &str, applied: &[String], stamp: &str) -> String {
     if bom { format!("\u{feff}{s}") } else { s }
 }
 
+fn token_like(t: &str) -> bool {
+    t.len() >= 16 && t.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.:=".contains(&b))
+}
+
 fn valid_hostname(h: &str) -> bool {
     !h.is_empty()
         && h.len() <= 63
@@ -87,10 +92,6 @@ fn valid_hostname(h: &str) -> bool {
 
 async fn sh(cmd: &str, args: &[&str]) -> Result<(), String> {
     cmd::run(cmd, args, 60).await.map(|_| ())
-}
-
-fn has(cmd: &str) -> bool {
-    std::env::var_os("PATH").map(|p| std::env::split_paths(&p).any(|d| d.join(cmd).is_file())).unwrap_or(false)
 }
 
 type State = BTreeMap<String, String>;
@@ -156,7 +157,7 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
     let mut state = load_state(app);
     // A value is "new" when it is non-empty and differs from what was applied before.
     // Secrets are always new when present (they are blanked after use).
-    const KEYS: [&str; 9] = [
+    const KEYS: [&str; 15] = [
         "wifi_country",
         "hostname",
         "timezone",
@@ -166,6 +167,12 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
         "admin_password",
         "units",
         "wifi_ssid",
+        "fqdn",
+        "letsencrypt_email",
+        "letsencrypt_staging",
+        "cloudflare_api_token",
+        "dns_address",
+        "tailscale_auth_key",
     ];
     let pending: BTreeMap<&str, String> = KEYS
         .iter()
@@ -189,7 +196,7 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
     if let Some(cc) = new("wifi_country") {
         let cc = cc.to_ascii_uppercase();
         if cc.len() == 2 && cc.bytes().all(|b| b.is_ascii_alphabetic()) {
-            let r = if has("raspi-config") {
+            let r = if cmd::exists("raspi-config") {
                 sh("raspi-config", &["nonint", "do_wifi_country", &cc]).await
             } else {
                 sh("iw", &["reg", "set", &cc]).await
@@ -207,7 +214,7 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
     if let Some(h) = new("hostname") {
         let h = h.to_ascii_lowercase();
         if valid_hostname(&h) {
-            let r = if has("raspi-config") {
+            let r = if cmd::exists("raspi-config") {
                 sh("raspi-config", &["nonint", "do_hostname", &h]).await
             } else {
                 sh("hostnamectl", &["set-hostname", &h]).await
@@ -287,6 +294,62 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
             log.push("admin_password: must be at least 6 characters, ignored".into());
         }
     }
+
+    // HTTPS and Tailscale: only stored here, their tasks do the work once online
+    if let Some(f) = new("fqdn") {
+        let f = f.trim_end_matches('.').to_ascii_lowercase();
+        if f.contains('.') && f.len() <= 253 && f.split('.').all(valid_hostname) {
+            let r = app.update_config(|c| {
+                c.tls.fqdn = f.clone();
+                c.tls.enabled = true;
+            });
+            if r.is_ok() {
+                ok("fqdn", &mut log, format!("HTTPS enabled for {f}"));
+            }
+        } else {
+            log.push(format!("fqdn: invalid name {f:?}"));
+        }
+    }
+    if let Some(e) = new("letsencrypt_email") {
+        if e.contains('@') && !e.contains(char::is_whitespace) {
+            if app.update_config(|c| c.tls.email = e).is_ok() {
+                ok("letsencrypt_email", &mut log, "Let's Encrypt contact set".into());
+            }
+        } else {
+            log.push("letsencrypt_email: not an email address, ignored".into());
+        }
+    }
+    if let Some(v) = new("letsencrypt_staging") {
+        let on = matches!(v.to_ascii_lowercase().as_str(), "yes" | "true" | "1" | "on" | "kyllä");
+        if app.update_config(|c| c.tls.staging = on).is_ok() {
+            ok("letsencrypt_staging", &mut log, format!("Let's Encrypt test CA: {on}"));
+        }
+    }
+    if let Some(v) = new("dns_address") {
+        match serde_json::from_value(v.to_ascii_lowercase().into()) {
+            Ok(a) => {
+                if app.update_config(|c| c.tls.dns_address = a).is_ok() {
+                    ok("dns_address", &mut log, format!("DNS address: {v}"));
+                }
+            }
+            Err(_) => log.push(format!("dns_address: must be lan, tailscale or off, got {v:?}")),
+        }
+    }
+    if let Some(t) = new("cloudflare_api_token") {
+        if !token_like(&t) {
+            log.push("cloudflare_api_token: contains spaces or odd characters, ignored".into());
+        } else if app.update_config(|c| c.tls.cloudflare_token = t).is_ok() {
+            ok("cloudflare_api_token", &mut log, "Cloudflare token stored".into());
+        }
+    }
+    if let Some(k) = new("tailscale_auth_key") {
+        if !token_like(&k) {
+            log.push("tailscale_auth_key: contains spaces or odd characters, ignored".into());
+        } else if app.update_config(|c| c.tailscale.auth_key = k).is_ok() {
+            ok("tailscale_auth_key", &mut log, "Tailscale auth key stored".into());
+        }
+    }
+    app.tls.wake.notify_one();
 
     if !applied.is_empty() {
         save_state(app, &state);
@@ -377,7 +440,12 @@ mod tests {
                 "timezone",
                 "units",
                 "ap_ssid",
-                "ap_password"
+                "ap_password",
+                "fqdn",
+                "cloudflare_api_token",
+                "dns_address",
+                "letsencrypt_email",
+                "tailscale_auth_key"
             ]
         );
         // secrets ship empty
