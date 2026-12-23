@@ -150,7 +150,7 @@
       <button class="ghost small" aria-label={s('close')} onclick={closeHint}>✕</button>
     </div>
   {/if}
-  <Chart bind:this={chart} bind:zoomed resetButton={false} notes={sideways.current && ready.length ? [`${s('from')} ${fmtDateTime(cook.started)}`, ...ready] : []} {history} {names} hide={site.hide} marks={cook.marks} unit={`°${u}`} {status} tick={site.tick} window={narrow.current ? 0 : range} {height} compact={narrow.current} legend={!((narrow.current || sideways.current) && readings)} />
+  <Chart bind:this={chart} bind:zoomed resetButton={false} notes={sideways.current && ready.length ? [`${s('from')} ${fmtDateTime(cook.started)}`, ...ready] : []} {history} {names} hide={site.hide} marks={cook.marks} unit={`°${u}`} {status} viewers={{ label: s('viewers'), now: site.viewers }} tick={site.tick} window={narrow.current ? 0 : range} {height} compact={narrow.current} legend={!((narrow.current || sideways.current) && readings)} />
   {#if cook.marks.length}
     <ul class="marks">
       {#each cook.marks as m (m.id)}

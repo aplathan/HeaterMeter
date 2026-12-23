@@ -85,6 +85,7 @@
       {:else}{s('off')}{/if}
     </span>
     <span class="chip">{t('fan')} {live.fan ?? 0} %</span>
+    {#if site.viewers}<span class="chip">{s('viewers')} {site.viewers}</span>{/if}
     {#if live.lid > 0}<span class="chip on lid">{s('lid')} {live.lid} s</span>{/if}
   {/if}
 {/snippet}
@@ -114,6 +115,7 @@
             {:else}{s('off')}{/if}
           </span>
           <span>{t('fan')} {live.fan ?? 0} %</span>
+          {#if site.viewers}<span>{s('viewers')} {site.viewers}</span>{/if}
           {#if live.lid > 0}<span class="chip on lid">{s('lid')} {live.lid} s</span>{/if}
           {#if live.temps.some((p) => p.ring)}<span class="chip ring">{s('alarm')}</span>{/if}
         </div>

@@ -74,6 +74,11 @@ impl App {
         let _ = self.events.send(());
     }
 
+    /// Pages open on the public side
+    pub fn viewers(&self) -> usize {
+        self.seats.lock().unwrap_or_else(|e| e.into_inner()).values().sum()
+    }
+
     /// The state for viewers. A hidden cook hides the live values as well.
     pub fn state(&self, all: bool) -> String {
         let (hidden, labels) = self.store.current_view();
@@ -85,7 +90,7 @@ impl App {
         }
         let online = now() - self.heard.load(Ordering::Relaxed) < QUIET;
         json!({ "online": online && (all || !hidden), "live": live, "hide": self.store.hidden_probes(),
-            "theme": self.store.theme() })
+            "theme": self.store.theme(), "viewers": self.viewers() })
         .to_string()
     }
 }
@@ -157,6 +162,9 @@ async fn main() {
         loop {
             tokio::time::sleep(Duration::from_secs(10)).await;
             if let Err(e) = ticker.store.flush() {
+                tracing::error!("cannot save: {e}");
+            }
+            if let Err(e) = ticker.store.count_viewers(now(), ticker.viewers()) {
                 tracing::error!("cannot save: {e}");
             }
             // viewers also learn this way that the device has gone silent

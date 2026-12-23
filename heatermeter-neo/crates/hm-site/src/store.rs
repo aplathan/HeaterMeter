@@ -7,7 +7,7 @@
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard};
 
@@ -69,6 +69,8 @@ pub struct History {
     pub out: Vec<Option<f64>>,
     pub fan: Vec<Option<f64>>,
     pub servo: Vec<Option<f64>>,
+    /// People watching the page; missing from the time before they were counted
+    pub viewers: Vec<Option<i64>>,
 }
 
 struct Inner {
@@ -105,6 +107,7 @@ CREATE TABLE IF NOT EXISTS samples(
   out REAL, fan REAL, servo REAL, PRIMARY KEY(cook, t)) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS marks(
   id INTEGER PRIMARY KEY AUTOINCREMENT, cook INTEGER NOT NULL, t INTEGER NOT NULL, text TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS viewers(minute INTEGER PRIMARY KEY, n INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 ";
 
@@ -218,6 +221,16 @@ impl Store {
 
     pub fn flush(&self) -> Res<()> {
         self.lock().flush()
+    }
+
+    /// How many watch the page now: the most of each minute is kept. A number
+    /// only, nothing about who they are.
+    pub fn count_viewers(&self, t: i64, n: usize) -> Res<()> {
+        self.lock().conn.execute(
+            "INSERT INTO viewers VALUES(?1,?2) ON CONFLICT(minute) DO UPDATE SET n=max(n,excluded.n)",
+            params![t / 60, n as i64],
+        )?;
+        Ok(())
     }
 
     pub fn cooks(&self, hidden_too: bool) -> Res<Vec<Cook>> {
@@ -370,6 +383,10 @@ fn read_history(conn: &Connection, id: i64, points: i64, hidden_too: bool) -> Re
             c.push(r.get::<_, Option<f64>>(i + 1)?.map(|v| (v * 100.0).round() / 100.0));
         }
     }
+    let mut st = conn.prepare_cached("SELECT minute,n FROM viewers WHERE minute BETWEEN ?1 AND ?2")?;
+    let seen: HashMap<i64, i64> =
+        st.query_map([a / 60 - 1, b / 60 + 1], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Res<_>>()?;
+    h.viewers = h.time.iter().map(|t| seen.get(&(t / 60)).copied()).collect();
     Ok(Some(h))
 }
 
@@ -550,6 +567,19 @@ mod tests {
         feed(&st, 3_000..6_000, 30.0);
         st.flush().unwrap();
         assert!(!Store::open(&db).unwrap().cooks(true).unwrap()[0].current, "ended stays ended");
+    }
+
+    #[test]
+    fn viewers_in_the_history() {
+        let st = Store::memory();
+        feed(&st, 6000..6240, 100.0);
+        for (t, n) in [(6061, 2), (6075, 5), (6110, 3), (6125, 0)] {
+            st.count_viewers(t, n).unwrap();
+        }
+        let h = st.history(1, 0, false).unwrap().unwrap();
+        let at = |t: i64| h.viewers[h.time.iter().position(|x| *x == t).unwrap()];
+        assert_eq!(h.viewers.len(), h.time.len());
+        assert_eq!((at(6050), at(6060), at(6119), at(6120), at(6200)), (None, Some(5), Some(5), Some(0), None));
     }
 
     #[test]

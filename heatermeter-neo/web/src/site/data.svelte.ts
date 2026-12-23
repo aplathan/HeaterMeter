@@ -67,6 +67,8 @@ export const site = $state({
   /** Look of the site, the same for everybody */
   theme: document.documentElement.dataset.skin ?? 'perus',
   online: false,
+  /** Pages open now */
+  viewers: 0,
   loaded: false,
   tick: 0,
   cooks: [] as Cook[],
@@ -154,8 +156,9 @@ export function start() {
   const connect = () => {
     es = new EventSource(`${base}/api/events`)
     es.addEventListener('state', (e) => {
-      const s = JSON.parse((e as MessageEvent).data) as { online: boolean; live: Live | null; hide: number[]; theme: string }
+      const s = JSON.parse((e as MessageEvent).data) as { online: boolean; live: Live | null; hide: number[]; theme: string; viewers: number }
       site.online = s.online
+      site.viewers = s.viewers
       if (s.live?.time !== site.live?.time) site.tick++
       site.live = s.live
       if (s.hide.join() !== site.hide.join()) site.hide = s.hide
@@ -182,6 +185,7 @@ const texts = {
     manual: 'Käsiohjaus',
     off: 'Pois',
     lid: 'Kansi auki',
+    viewers: 'Katselijoita',
     ongoing: 'Käynnissä',
     last: 'Viimeisin grillaus',
     empty: 'Ei vielä grillauksia.',
@@ -233,6 +237,7 @@ const texts = {
     manual: 'Manual',
     off: 'Off',
     lid: 'Lid open',
+    viewers: 'Watching',
     ongoing: 'Going on',
     last: 'Latest cook',
     empty: 'No cooks yet.',

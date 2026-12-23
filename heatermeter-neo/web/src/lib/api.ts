@@ -66,6 +66,8 @@ export interface History {
   out: (number | null)[]
   fan: (number | null)[]
   servo: (number | null)[]
+  /** Public site only: people watching the page */
+  viewers?: (number | null)[]
 }
 
 export interface Session {

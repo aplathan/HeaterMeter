@@ -20,6 +20,7 @@
     zoomed = $bindable(false),
     resetButton = true,
     notes = [],
+    viewers = null,
   }: {
     history: History | null
     names?: string[]
@@ -43,12 +44,14 @@
     resetButton?: boolean
     /** Lines of text in the upper right corner of the plot */
     notes?: string[]
+    /** Public site: people watching the page, a line of its own */
+    viewers?: { label: string; now: number } | null
   } = $props()
 
   let el: HTMLDivElement | undefined = $state()
   let plot: uPlot | null = null
   // Plain (non-reactive) copy of the history plus the live points added since
-  let data: (number | null)[][] = [[], [], [], [], [], [], [], []]
+  let data: (number | null)[][] = [[], [], [], [], [], [], [], [], []]
   let loaded: History | null = null
   let themeKey = $state(0)
   let noteWidth = $state(0)
@@ -67,14 +70,14 @@
   }
 
   function toData(h: History | null): (number | null)[][] {
-    if (!h) return [[], [], [], [], [], [], [], []]
+    if (!h) return [[], [], [], [], [], [], [], [], []]
     const out: (number | null)[] = []
     const lid: (number | null)[] = []
     for (const v of h.out) {
       out.push(v === null ? null : v < 0 ? 0 : v)
       lid.push(v !== null && v < 0 ? 100 : null)
     }
-    return [...[h.time, h.sp, h.t0, h.t1, h.t2, h.t3].map((a) => [...a]), out, lid]
+    return [...[h.time, h.sp, h.t0, h.t1, h.t2, h.t3].map((a) => [...a]), out, lid, h.viewers ? [...h.viewers] : h.time.map(() => null)]
   }
 
   /** Clock times, with the date below the first one of each day */
@@ -126,6 +129,8 @@
         x: { time: true },
         y: { auto: true, range: (_u, min, max) => [Math.floor((min ?? 0) / 25) * 25, Math.ceil(((max ?? 100) + 5) / 25) * 25] },
         pct: { range: [0, 100] },
+        // low in the chart, whatever their number
+        people: { range: (_u, _min, max) => [0, Math.max(5, (max ?? 0) * 4)] },
       },
       legend: { live: true },
       series: [
@@ -158,6 +163,17 @@
           width: 0,
           paths: uPlot.paths.stepped!({ align: 1 }),
           value: (_u, v) => (v ? '●' : ''),
+        },
+        {
+          label: viewers?.label ?? '',
+          show: !!viewers,
+          class: viewers ? undefined : 'left-out',
+          scale: 'people',
+          stroke: css('--c-people') || '#0891b2',
+          width: 1.5,
+          points: { show: false },
+          paths: uPlot.paths.stepped!({ align: 1 }),
+          value: (_u, v) => (v == null ? '–' : String(v)),
         },
       ],
       axes: [
@@ -414,7 +430,7 @@
     if (xs.length && s.time <= xs[xs.length - 1]) return
     const sp = typeof s.set === 'number' && s.set > 0 ? s.set : null
     const row = [s.time, sp, s.temps[0]?.c ?? null, s.temps[1]?.c ?? null, s.temps[2]?.c ?? null, s.temps[3]?.c ?? null,
-      s.lid > 0 ? 0 : s.fan.c, s.lid > 0 ? 100 : null]
+      s.lid > 0 ? 0 : s.fan.c, s.lid > 0 ? 100 : null, viewers?.now ?? null]
     row.forEach((v, i) => data[i].push(v))
     plot.setData(data as uPlot.AlignedData, false)
     // without this the plot is not redrawn while zoomed
@@ -429,7 +445,7 @@
     const px = src.width / plot.width // device pixels per CSS pixel
     const pad = 14 * px
     const line = 20 * px
-    const shown = plot.series.filter((s, i) => i > 0 && i < 7 && s.show && data[i].some((v) => v !== null))
+    const shown = plot.series.filter((s, i) => i > 0 && i !== 7 && s.show && data[i].some((v) => v !== null))
     const c = document.createElement('canvas')
     const g = c.getContext('2d')!
     const font = (weight: number, size: number) => `${weight} ${size * px}px ${css('--font')}`

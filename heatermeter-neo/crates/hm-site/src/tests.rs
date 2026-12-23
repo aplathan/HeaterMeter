@@ -95,6 +95,8 @@ async fn one_reader_many_viewers_and_separate_admin() {
         let r = c.get(format!("{public}/api/events")).header("x-real-ip", format!("2001:db8::{i:x}")).send();
         open.push(r.await.unwrap());
     }
+    let state = json(format!("{public}/api/state")).await;
+    assert!(state["viewers"].as_u64().unwrap() >= 40, "{state}");
     assert_eq!((open[39].status().as_u16(), open[40].status().as_u16()), (200, 503));
     assert_eq!(c.get(format!("{admin}/hallinta/api/events")).send().await.unwrap().status(), 200);
     drop(open);
@@ -152,7 +154,7 @@ async fn one_reader_many_viewers_and_separate_admin() {
     c.patch(&url).header("origin", &admin).json(&json!({"hidden": true})).send().await.unwrap();
     assert_eq!(
         json(format!("{public}/api/state")).await,
-        json!({"online": false, "live": null, "hide": [3], "theme": "kawaii"})
+        json!({"online": false, "live": null, "hide": [3], "theme": "kawaii", "viewers": 0})
     );
     assert_eq!(json(format!("{public}/api/cooks")).await, json!([]));
     assert_eq!(c.get(format!("{public}/api/cooks/1/history")).send().await.unwrap().status(), 404);

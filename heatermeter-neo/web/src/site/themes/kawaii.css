@@ -69,6 +69,7 @@
   --c-out: rgba(122, 99, 128, 0.45);
   --c-out-fill: rgba(122, 99, 128, 0.1);
   --c-lid: rgba(255, 201, 60, 0.35);
+  --c-people: #0086b3;
   --grid: rgba(58, 42, 63, 0.09);
 
   --radius: 28px;
@@ -115,6 +116,7 @@
     --c-out: rgba(195, 175, 203, 0.45);
     --c-out-fill: rgba(195, 175, 203, 0.12);
     --c-lid: rgba(255, 210, 94, 0.2);
+    --c-people: #55c8f2;
     --grid: rgba(247, 217, 230, 0.1);
     --shadow: 0 8px 0 var(--card-edge), 0 24px 44px rgba(0, 0, 0, 0.45);
   }
