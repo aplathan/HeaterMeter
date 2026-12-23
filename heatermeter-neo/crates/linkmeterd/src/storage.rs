@@ -1,7 +1,7 @@
 //! History storage in SQLite, replacing rrdtool.
 //!
 //! Samples (1 Hz) are grouped into *sessions* (cooks). Writes are buffered
-//! and flushed in a single transaction every few seconds to spare the SD
+//! and flushed in a single transaction once a minute to spare the SD
 //! card. Downsampling happens at query time.
 
 use lm_core::Sample;

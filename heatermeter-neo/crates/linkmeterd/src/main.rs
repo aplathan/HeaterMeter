@@ -218,7 +218,8 @@ async fn setup(mut file_cfg: Config, overrides: Overrides, config_path: PathBuf)
     {
         let storage = storage.clone();
         tokio::spawn(async move {
-            let mut t = tokio::time::interval(std::time::Duration::from_secs(15));
+            // seldom, to spare the SD card: a power cut loses at most the last minute
+            let mut t = tokio::time::interval(std::time::Duration::from_secs(60));
             loop {
                 t.tick().await;
                 let s = storage.clone();

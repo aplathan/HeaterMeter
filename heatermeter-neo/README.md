@@ -198,6 +198,10 @@ Verified so far:
 * The 64-bit pi-gen image builds, and its contents were booted under systemd in
   a container with `hm-sim` on the serial port: `heatermeter.txt` is applied,
   and the daemon connects and serves the UI. It has not booted on a Pi yet.
+* The 32-bit pi-gen image (Pi Zero W, Pi 1, A+) boots in QEMU's `raspi1ap`
+  machine limited to 240 MB: the daemon, NetworkManager and Tailscale run with
+  about 130 MB to spare. QEMU has no wifi or HeaterMeter board, and needs
+  `initcall_blacklist=bcm2835_power_driver_init`.
 * The web UI was checked at desktop and phone (390 px) widths, in light and
   dark themes.
 
@@ -208,4 +212,4 @@ Not yet verified on a real Raspberry Pi with a HeaterMeter board:
 * NetworkManager wifi control: access point, captive portal, joining a network
 * the `heatermeter.txt` boot settings on a real SD card (parsing and
   redaction are unit tested)
-* running the armv7/armv6 builds (CI builds them)
+* the armv7 build (CI builds it)
