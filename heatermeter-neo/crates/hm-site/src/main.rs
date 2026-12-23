@@ -132,6 +132,13 @@ fn healthcheck(addr: &str) -> bool {
     run().unwrap_or(false)
 }
 
+/// False when no cook is going on.
+fn mark(db: &Path, text: &str) -> store::Res<bool> {
+    let st = store::Store::open(db)?;
+    let cook = st.cooks(true)?.into_iter().find(|c| c.current);
+    cook.map_or(Ok(false), |c| st.add_mark(c.id, now(), text))
+}
+
 #[tokio::main]
 async fn main() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
@@ -149,6 +156,14 @@ async fn main() {
                 std::process::exit(1);
             }
         },
+        // a mark on the timeline of the cook that is going on, beside the running site
+        ["mark", text] if !text.trim().is_empty() => match mark(Path::new(&db), text.trim()) {
+            Ok(true) => return println!("marked"),
+            other => {
+                eprintln!("not marked: {other:?}");
+                std::process::exit(1);
+            }
+        },
         // the image has no rm either
         ["forget", copy] if copy.contains("/site-") && copy.ends_with(".db") => {
             return if let Err(e) = std::fs::remove_file(copy) {
@@ -156,7 +171,7 @@ async fn main() {
             };
         }
         _ => {
-            eprintln!("usage: hm-site [healthcheck | backup FILE | forget FILE]");
+            eprintln!("usage: hm-site [healthcheck | backup FILE | forget FILE | mark TEXT]");
             std::process::exit(2);
         }
     }
