@@ -25,6 +25,8 @@ use tokio::sync::broadcast;
 const QUIET: i64 = 90;
 
 type Cache = HashMap<(i64, bool), (Instant, String)>;
+/// By cook and whether it is the square one
+type Pictures = HashMap<(i64, bool), (Instant, Vec<u8>)>;
 
 pub struct App {
     pub source: String,
@@ -34,7 +36,7 @@ pub struct App {
     pub events: broadcast::Sender<()>,
     pub cache: tokio::sync::Mutex<Cache>,
     /// Drawn pictures of the cooks and when
-    pub pictures: tokio::sync::Mutex<HashMap<i64, (Instant, Vec<u8>)>>,
+    pub pictures: tokio::sync::Mutex<Pictures>,
     live: Mutex<Option<source::Live>>,
     heard: AtomicI64,
     /// Live streams by visitor

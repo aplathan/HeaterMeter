@@ -160,6 +160,9 @@ async fn one_reader_many_viewers_and_separate_admin() {
     let r = c.get(format!("{public}/preview/1-5.png")).send().await.unwrap();
     assert_eq!((r.status().as_u16(), r.headers()["content-type"].to_str().unwrap()), (200, "image/png"));
     assert!(r.bytes().await.unwrap().starts_with(b"\x89PNG"));
+    let slack = c.get(&public).header("user-agent", "Slackbot-LinkExpanding 1.0").send().await.unwrap();
+    assert!(slack.text().await.unwrap().contains("-s.png"));
+    assert_eq!(c.get(format!("{public}/preview/1-5-s.png")).send().await.unwrap().status(), 200);
     assert_eq!(c.get(format!("{public}/preview/2-5.png")).send().await.unwrap().status(), 404);
     assert!(page("g/1").await.contains("A &quot;") && !page("g/2").await.contains("A &quot;"));
 

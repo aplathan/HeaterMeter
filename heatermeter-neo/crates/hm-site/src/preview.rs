@@ -10,6 +10,7 @@ use std::sync::{Arc, LazyLock};
 const COLORS: [&str; 4] = ["#bb1869", "#6d55d8", "#00a480", "#d9731a"];
 /// The chart: left, top, right, bottom
 const BOX: (f64, f64, f64, f64) = (130.0, 332.0, 1110.0, 592.0);
+const SQUARE_BOX: (f64, f64, f64, f64) = (56.0, 436.0, 574.0, 610.0);
 /// Room for the name, before the characters
 const NAME_WIDTH: f64 = 780.0;
 
@@ -20,27 +21,30 @@ static FONTS: LazyLock<usvg::FontdbResolver> = LazyLock::new(|| {
 });
 static CARD: LazyLock<Option<tiny_skia::Pixmap>> =
     LazyLock::new(|| tiny_skia::Pixmap::decode_png(include_bytes!("../assets/preview-card.png")).ok());
+static SQUARE_CARD: LazyLock<Option<tiny_skia::Pixmap>> =
+    LazyLock::new(|| tiny_skia::Pixmap::decode_png(include_bytes!("../assets/preview-square.png")).ok());
 
 pub fn escape(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
 }
 
-/// `None` when there is no such public cook or nothing to draw.
-pub fn png(app: &App, id: i64) -> Option<Vec<u8>> {
+/// `None` when there is no such public cook or nothing to draw. `square`: a
+/// small picture for Slack, which cuts a square out of the middle of a wide one.
+pub fn png(app: &App, id: i64, square: bool) -> Option<Vec<u8>> {
     let cook = app.store.cooks(false).ok()?.into_iter().find(|c| c.id == id)?;
     let h = app.store.history(id, 480, false).ok()??;
     let live = app.live_view().filter(|_| cook.current);
     let fahrenheit = app.unit() == 'F';
     let hide = app.store.hidden_probes();
     let now = live.map(|l| l.temps.iter().map(|p| p.c).collect::<Vec<_>>());
-    render(&svg(&cook, &h, now.as_deref(), &hide, fahrenheit))
+    render(&svg(&cook, &h, now.as_deref(), &hide, fahrenheit, square), square)
 }
 
-fn render(svg: &str) -> Option<Vec<u8>> {
+fn render(svg: &str, square: bool) -> Option<Vec<u8>> {
     let opt = usvg::Options { font_family: "Baloo 2".into(), ..Default::default() };
     let fonts = usvg::Resolvers { font: &*FONTS, ..Default::default() };
     let tree = usvg::Tree::from_str(svg, &opt, &fonts).map_err(|e| tracing::error!("preview: {e}")).ok()?;
-    let mut to = CARD.clone()?;
+    let mut to = if square { SQUARE_CARD.clone()? } else { CARD.clone()? };
     resvg::render(&tree, tiny_skia::Transform::identity(), &mut to.as_mut());
     to.encode_png().ok()
 }
@@ -53,38 +57,54 @@ fn text(o: &mut String, x: f64, y: f64, size: f64, color: &str, anchor: &str, s:
     );
 }
 
-fn svg(cook: &Cook, h: &History, now: Option<&[Option<f64>]>, hide: &[usize], fahrenheit: bool) -> String {
+fn svg(
+    cook: &Cook,
+    h: &History,
+    now: Option<&[Option<f64>]>,
+    hide: &[usize],
+    fahrenheit: bool,
+    square: bool,
+) -> String {
     let deg = |c: f64| if fahrenheit { c * 1.8 + 32.0 } else { c };
     let mut o = String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630">"#);
 
-    let name: String = match cook.name.as_str() {
-        "" => "HeaterMeter".into(),
-        n if n.chars().count() > 40 => n.chars().take(39).chain(['…']).collect(),
-        n => n.into(),
-    };
-    let size = (NAME_WIDTH / (name.chars().count() as f64 * 0.56)).min(76.0);
-    text(&mut o, 44.0, 100.0, size, "#3a2a3f", "start", &name);
-    let mins = (cook.last - cook.started) / 60;
-    let state = if cook.current { "Käynnissä · " } else { "Kesto " };
-    text(&mut o, 46.0, 152.0, 36.0, "#5d4763", "start", &format!("{state}{} h {:02} min", mins / 60, mins % 60));
+    if !square {
+        let name: String = match cook.name.as_str() {
+            "" => "HeaterMeter".into(),
+            n if n.chars().count() > 40 => n.chars().take(39).chain(['…']).collect(),
+            n => n.into(),
+        };
+        let size = (NAME_WIDTH / (name.chars().count() as f64 * 0.56)).min(76.0);
+        text(&mut o, 44.0, 100.0, size, "#3a2a3f", "start", &name);
+        let mins = (cook.last - cook.started) / 60;
+        let state = if cook.current { "Käynnissä · " } else { "Kesto " };
+        text(&mut o, 46.0, 152.0, 36.0, "#5d4763", "start", &format!("{state}{} h {:02} min", mins / 60, mins % 60));
+    }
 
     // the last probe is inside the controller: not worth a place here
     let series = [&h.t0, &h.t1, &h.t2];
     let shown: Vec<usize> =
         (0..3).filter(|i| (*i == 0 || !hide.contains(i)) && series[*i].iter().any(Option::is_some)).collect();
     for (k, i) in shown.iter().enumerate() {
+        let value = now.and_then(|n| n.get(*i).copied().flatten());
+        if square {
+            if let Some(v) = value {
+                let x = 315.0 + 180.0 * (k as f64 - (shown.len() - 1) as f64 / 2.0);
+                text(&mut o, x, 408.0, 76.0, COLORS[*i], "middle", &format!("{:.0}°", deg(v)));
+            }
+            continue;
+        }
         let x = 80.0 + 355.0 * k as f64;
         let _ = write!(o, r#"<circle cx="{}" cy="224" r="11" fill="{}"/>"#, x + 11.0, COLORS[*i]);
         let label: String = cook.probes.get(*i).map_or("", |s| s).chars().take(18).collect();
         text(&mut o, x + 34.0, 234.0, 30.0, "#5d4763", "start", &label);
-        let value = now.and_then(|n| n.get(*i).copied().flatten());
         if let Some(v) = value {
             let unit = if fahrenheit { 'F' } else { 'C' };
             text(&mut o, x, 294.0, 60.0, "#3a2a3f", "start", &format!("{:.0} °{unit}", deg(v)));
         }
     }
 
-    let (l, t, r, b) = BOX;
+    let (l, t, r, b) = if square { SQUARE_BOX } else { BOX };
     let (Some(from), Some(to)) = (h.time.first(), h.time.last()) else { return o + "</svg>" };
     let span = (to - from).max(1) as f64;
     let values = || shown.iter().flat_map(|i| series[*i].iter().flatten().map(|v| deg(*v)));
@@ -99,7 +119,9 @@ fn svg(cook: &Cook, h: &History, now: Option<&[Option<f64>]>, hide: &[usize], fa
         let v = f64::from(k) * step;
         let _ =
             write!(o, r##"<path d="M{l} {0:.1}H{r}" stroke="#3a2a3f" stroke-opacity=".12" stroke-width="2"/>"##, y(v));
-        text(&mut o, l - 14.0, y(v) + 8.0, 24.0, "#8c7590", "end", &format!("{v:.0}°"));
+        if !square {
+            text(&mut o, l - 14.0, y(v) + 8.0, 24.0, "#8c7590", "end", &format!("{v:.0}°"));
+        }
     }
     let gap = (h.step * 5).max(300);
     for i in &shown {
@@ -112,8 +134,9 @@ fn svg(cook: &Cook, h: &History, now: Option<&[Option<f64>]>, hide: &[usize], fa
         }
         let _ = write!(
             o,
-            r#"<path d="{d}" fill="none" stroke="{}" stroke-width="5" stroke-linejoin="round" stroke-linecap="round"/>"#,
-            COLORS[*i]
+            r#"<path d="{d}" fill="none" stroke="{}" stroke-width="{}" stroke-linejoin="round" stroke-linecap="round"/>"#,
+            COLORS[*i],
+            if square { 11 } else { 5 }
         );
     }
     o + "</svg>"
@@ -148,11 +171,13 @@ mod tests {
             time,
             ..Default::default()
         };
-        let s = svg(&cook, &h, Some(&[Some(110.0), Some(37.0), None]), &[2], true);
+        let s = svg(&cook, &h, Some(&[Some(110.0), Some(37.0), None]), &[2], true, false);
         assert!(s.contains("230 °F") && s.contains("&lt;2026&gt; &amp;") && !s.contains("Kinkku 2"));
-        let empty = svg(&cook, &History::default(), None, &[], false);
-        for s in [s, empty] {
-            let png = render(&s).unwrap();
+        let empty = svg(&cook, &History::default(), None, &[], false, false);
+        let small = svg(&cook, &h, Some(&[Some(110.0), Some(37.0), Some(38.0)]), &[], true, true);
+        assert!(small.contains("230°") && !small.contains("Joulukinkku"));
+        for (s, square) in [(s, false), (empty, false), (small, true)] {
+            let png = render(&s, square).unwrap();
             if let Ok(to) = std::env::var("HM_PREVIEW_OUT") {
                 std::fs::write(format!("{to}/{}.png", png.len()), &png).unwrap();
             }

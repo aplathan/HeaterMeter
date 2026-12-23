@@ -42,24 +42,26 @@ pub fn public(app: Arc<App>) -> Router {
         .with_state(app)
 }
 
-/// `ID-anything.png`: only the id counts, and each is drawn once a minute.
+/// `ID-anything.png`, or `ID-anything-s.png` for the square one. The middle
+/// only makes the address new; each is drawn once a minute.
 async fn picture(State(app): S, Path(name): Path<String>) -> Response {
     let Some(id) = name.split('-').next().and_then(|i| i.parse::<i64>().ok()) else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let square = name.ends_with("-s.png");
     tokio::spawn(async move {
         let fresh = |at: &std::time::Instant| at.elapsed() < Duration::from_secs(60);
         let mut made = app.pictures.lock().await;
         made.retain(|_, (at, _)| fresh(at));
-        if let Entry::Vacant(place) = made.entry(id) {
+        if let Entry::Vacant(place) = made.entry((id, square)) {
             let a = app.clone();
-            match tokio::task::spawn_blocking(move || preview::png(&a, id)).await {
+            match tokio::task::spawn_blocking(move || preview::png(&a, id, square)).await {
                 Ok(Some(p)) => place.insert((std::time::Instant::now(), p)),
                 Ok(None) => return StatusCode::NOT_FOUND.into_response(),
                 Err(e) => return fail(e),
             };
         }
-        let png = made.get(&id).map(|p| p.1.clone()).unwrap_or_default();
+        let png = made.get(&(id, square)).map(|p| p.1.clone()).unwrap_or_default();
         ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=300")], png).into_response()
     })
     .await
@@ -163,8 +165,11 @@ fn link_tags(app: &App, path: &str, h: &HeaderMap) -> String {
         "Grillin lämpötilat livenä ja aiemmat grillaukset."
     };
     let (title, scheme) = (escape(title), if host.starts_with("127.0.0.1") { "http" } else { "https" });
+    // Slack shows only a small square from the middle
+    let slack = h.get(header::USER_AGENT).and_then(|v| v.to_str().ok()).is_some_and(|a| a.starts_with("Slack"));
+    let (end, width) = if slack && cook.is_some() { ("-s", "630") } else { ("", "1200") };
     let image = match cook {
-        Some(c) => format!("{scheme}://{host}/preview/{}-{}.png", c.id, c.last / 300),
+        Some(c) => format!("{scheme}://{host}/preview/{}-{}{end}.png", c.id, c.last / 300),
         None => format!("{scheme}://{host}/preview.png"),
     };
     [
@@ -176,7 +181,7 @@ fn link_tags(app: &App, path: &str, h: &HeaderMap) -> String {
         ("property=\"og:description\"", text),
         ("name=\"description\"", text),
         ("property=\"og:image\"", &image),
-        ("property=\"og:image:width\"", "1200"),
+        ("property=\"og:image:width\"", width),
         ("property=\"og:image:height\"", "630"),
         ("property=\"og:image:alt\"", "Grillauksen lämpötilat ja graafi, kamado ja possu"),
         ("name=\"twitter:card\"", "summary_large_image"),
