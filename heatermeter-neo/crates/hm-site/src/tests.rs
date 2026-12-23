@@ -155,8 +155,12 @@ async fn one_reader_many_viewers_and_separate_admin() {
     let page = async |p: &str| c.get(format!("{public}/{p}")).send().await.unwrap().text().await.unwrap();
     let html = page("").await;
     assert!(
-        html.contains("og:title\" content=\"A &quot;&lt;b&gt;\"") && html.contains(&format!("{public}/preview.png"))
+        html.contains("og:title\" content=\"A &quot;&lt;b&gt;\"") && html.contains(&format!("{public}/preview/1-"))
     );
+    let r = c.get(format!("{public}/preview/1-5.png")).send().await.unwrap();
+    assert_eq!((r.status().as_u16(), r.headers()["content-type"].to_str().unwrap()), (200, "image/png"));
+    assert!(r.bytes().await.unwrap().starts_with(b"\x89PNG"));
+    assert_eq!(c.get(format!("{public}/preview/2-5.png")).send().await.unwrap().status(), 404);
     assert!(page("g/1").await.contains("A &quot;") && !page("g/2").await.contains("A &quot;"));
 
     // hiding the cook hides everything about it
@@ -166,6 +170,7 @@ async fn one_reader_many_viewers_and_separate_admin() {
         json!({"online": false, "live": null, "hide": [3], "theme": "kawaii", "viewers": 0})
     );
     assert!(!page("").await.contains("A &quot;"));
+    assert_eq!(c.get(format!("{public}/preview/1-5.png")).send().await.unwrap().status(), 404, "hidden");
     assert_eq!(json(format!("{public}/api/cooks")).await, json!([]));
     assert_eq!(c.get(format!("{public}/api/cooks/1/history")).send().await.unwrap().status(), 404);
     assert_eq!(json(format!("{admin}/hallinta/api/cooks")).await[0]["notes"], "salainen");

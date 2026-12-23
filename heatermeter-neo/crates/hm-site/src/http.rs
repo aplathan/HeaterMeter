@@ -2,6 +2,7 @@
 //! a routing mistake in front of it cannot open the admin functions.
 
 use crate::App;
+use crate::preview::{self, escape};
 use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
@@ -11,6 +12,7 @@ use axum::{Json, Router};
 use futures_util::stream;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::hash_map::Entry;
 use std::convert::Infallible;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,10 +35,35 @@ pub fn public(app: Arc<App>) -> Router {
         .route("/api/events", get(async |State(a): S, h: HeaderMap| public_events(a, h)))
         .route("/api/cooks", get(async |State(a): S| cooks(a, false)))
         .route("/api/cooks/{id}/history", get(async |State(a): S, Path(id): Path<i64>| history(a, id, false).await))
+        .route("/preview/{name}", get(picture))
         .fallback(asset)
         .layer(CompressionLayer::new())
         .layer(middleware::map_response(headers))
         .with_state(app)
+}
+
+/// `ID-anything.png`: only the id counts, and each is drawn once a minute.
+async fn picture(State(app): S, Path(name): Path<String>) -> Response {
+    let Some(id) = name.split('-').next().and_then(|i| i.parse::<i64>().ok()) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    tokio::spawn(async move {
+        let fresh = |at: &std::time::Instant| at.elapsed() < Duration::from_secs(60);
+        let mut made = app.pictures.lock().await;
+        made.retain(|_, (at, _)| fresh(at));
+        if let Entry::Vacant(place) = made.entry(id) {
+            let a = app.clone();
+            match tokio::task::spawn_blocking(move || preview::png(&a, id)).await {
+                Ok(Some(p)) => place.insert((std::time::Instant::now(), p)),
+                Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+                Err(e) => return fail(e),
+            };
+        }
+        let png = made.get(&id).map(|p| p.1.clone()).unwrap_or_default();
+        ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "public, max-age=300")], png).into_response()
+    })
+    .await
+    .unwrap_or_else(fail)
 }
 
 pub fn admin(app: Arc<App>) -> Router {
@@ -116,13 +143,9 @@ pub fn themed(html: &str, theme: &str) -> String {
     html.replacen("<html", &format!("<html data-skin=\"{theme}\""), 1)
 }
 
-fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
-}
-
 /// What Slack, iMessage, WhatsApp and others show for a pasted link (Open
-/// Graph). They keep it for long, so there are no temperatures in it.
-fn preview(app: &App, path: &str, h: &HeaderMap) -> String {
+/// Graph). They keep a picture by its address, so that changes every 5 minutes.
+fn link_tags(app: &App, path: &str, h: &HeaderMap) -> String {
     let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
     if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b)) {
         return String::new();
@@ -140,7 +163,10 @@ fn preview(app: &App, path: &str, h: &HeaderMap) -> String {
         "Grillin lämpötilat livenä ja aiemmat grillaukset."
     };
     let (title, scheme) = (escape(title), if host.starts_with("127.0.0.1") { "http" } else { "https" });
-    let image = format!("{scheme}://{host}/preview.png");
+    let image = match cook {
+        Some(c) => format!("{scheme}://{host}/preview/{}-{}.png", c.id, c.last / 300),
+        None => format!("{scheme}://{host}/preview.png"),
+    };
     [
         ("property=\"og:type\"", "website"),
         ("property=\"og:site_name\"", "HeaterMeter"),
@@ -152,7 +178,7 @@ fn preview(app: &App, path: &str, h: &HeaderMap) -> String {
         ("property=\"og:image\"", &image),
         ("property=\"og:image:width\"", "1200"),
         ("property=\"og:image:height\"", "630"),
-        ("property=\"og:image:alt\"", "Hymyilevä vihreä kamado ja tonttulakkinen possu"),
+        ("property=\"og:image:alt\"", "Grillauksen lämpötilat ja graafi, kamado ja possu"),
         ("name=\"twitter:card\"", "summary_large_image"),
     ]
     .map(|(k, v)| format!("<meta {k} content=\"{v}\" />"))
@@ -172,7 +198,7 @@ async fn asset(State(app): S, method: Method, uri: Uri, h: HeaderMap) -> Respons
     } else if p != "index.html" && p.contains('.') {
         StatusCode::NOT_FOUND.into_response()
     } else {
-        page(&app, &preview(&app, p, &h))
+        page(&app, &link_tags(&app, p, &h))
     }
 }
 

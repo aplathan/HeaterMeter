@@ -17,6 +17,8 @@ tower-http = { version = "0.6", features = ["compression-gzip"] }
 rusqlite = { version = "0.37", features = ["bundled", "backup"] }
 rust-embed = { version = "8", features = ["interpolate-folder-path"] }
 mime_guess = "2"
+# The picture of a pasted link
+resvg = { version = "0.51", default-features = false, features = ["fontdb"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
 # Not used for connections (the device is read over Tailscale), but in a
 # workspace build reqwest gets linkmeterd's TLS feature and wants a provider

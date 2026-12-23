@@ -6,6 +6,7 @@
 //! sends it as `X-Hm-Key` on the admin route, after its login).
 
 mod http;
+mod preview;
 mod source;
 mod store;
 #[cfg(test)]
@@ -32,6 +33,8 @@ pub struct App {
     pub pause_ms: u64,
     pub events: broadcast::Sender<()>,
     pub cache: tokio::sync::Mutex<Cache>,
+    /// Drawn pictures of the cooks and when
+    pub pictures: tokio::sync::Mutex<HashMap<i64, (Instant, Vec<u8>)>>,
     live: Mutex<Option<source::Live>>,
     heard: AtomicI64,
     /// Live streams by visitor
@@ -52,6 +55,7 @@ impl App {
             pause_ms,
             events: broadcast::channel(16).0,
             cache: Default::default(),
+            pictures: Default::default(),
             live: Mutex::new(None),
             heard: AtomicI64::new(0),
             seats: Default::default(),
@@ -71,7 +75,20 @@ impl App {
     /// Something was edited: forget the cache and tell the viewers.
     pub async fn changed(&self) {
         self.cache.lock().await.clear();
+        self.pictures.lock().await.clear();
         let _ = self.events.send(());
+    }
+
+    /// The live values, if they are public and fresh
+    pub fn live_view(&self) -> Option<source::Live> {
+        let fresh = now() - self.heard.load(Ordering::Relaxed) < QUIET;
+        let live = self.live.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        live.filter(|_| fresh && !self.store.current_view().0)
+    }
+
+    /// Unit the device is set to
+    pub fn unit(&self) -> char {
+        self.live.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or('C', |l| l.unit)
     }
 
     /// Pages open on the public side
