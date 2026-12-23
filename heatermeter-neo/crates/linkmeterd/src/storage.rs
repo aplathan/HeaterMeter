@@ -117,6 +117,9 @@ pub struct Storage {
     inner: Arc<Mutex<Inner>>,
 }
 
+/// About a day of samples, if nothing can be written
+const MAX_PENDING: usize = 90_000;
+
 pub type DbResult<T> = Result<T, rusqlite::Error>;
 
 const SCHEMA: &str = "
@@ -469,6 +472,8 @@ fn add_locked(g: &mut Inner, s: Sample) {
     if new_session {
         if let Err(e) = flush_locked(g) {
             tracing::error!("flush failed: {e}");
+            // they belong to the old session
+            g.pending.clear();
         }
         let snapshot = g.config_snapshot.clone();
         match g.conn.execute(
@@ -506,16 +511,21 @@ fn flush_locked(g: &mut Inner) -> DbResult<()> {
         g.pending.clear();
         return Ok(());
     };
-    let pending = std::mem::take(&mut g.pending);
+    // They stay in the queue until they are safely in the database: when the
+    // card is full or fails for a moment, the next flush tries again
+    let extra = g.pending.len().saturating_sub(MAX_PENDING);
+    g.pending.drain(..extra);
     let snapshot = g.config_snapshot.clone();
     let tx = g.conn.unchecked_transaction()?;
-    insert_samples(&tx, id, &pending)?;
-    let last = pending.last().map(|s| s.time).unwrap_or(g.current_last);
+    insert_samples(&tx, id, &g.pending)?;
+    let last = g.pending.last().map(|s| s.time).unwrap_or(g.current_last);
     tx.execute(
         "UPDATE sessions SET last=max(last, ?2), config=coalesce(?3, config) WHERE id=?1",
         params![id, last, snapshot],
     )?;
-    tx.commit()
+    tx.commit()?;
+    g.pending.clear();
+    Ok(())
 }
 
 #[cfg(test)]
@@ -531,6 +541,19 @@ mod tests {
             fan: None,
             servo: None,
         }
+    }
+
+    #[test]
+    fn failed_write_is_tried_again() {
+        let s = Storage::open_in_memory().unwrap();
+        s.add(sample(1000, 100.0));
+        s.lock().conn.execute_batch("ALTER TABLE samples RENAME TO away").unwrap();
+        assert!(s.flush().is_err());
+        s.add(sample(1001, 101.0));
+        s.lock().conn.execute_batch("ALTER TABLE away RENAME TO samples").unwrap();
+        s.flush().unwrap();
+        let n: i64 = s.lock().conn.query_row("SELECT count(*) FROM samples", [], |r| r.get(0)).unwrap();
+        assert_eq!((n, s.lock().pending.len()), (2, 0));
     }
 
     #[test]

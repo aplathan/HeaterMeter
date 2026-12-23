@@ -343,6 +343,7 @@ async fn boot_config_units_applied_once() {
     let units = || app.device.read(|c| c.config_map().get("u").map(|v| v.as_str()));
     wait_for("Celsius", || units().as_deref() == Some("C")).await;
     wait_for("converted setpoint", || app.device.read(|c| c.status.set.clone()) == "107").await;
+    wait_for("remembered", || bootconfig::load_state(&app).contains_key("units")).await;
     // the alarm limits and PID gains follow
     wait_for("alarm in Celsius", || cfg("palh1") == "74" && cfg("pidi") == "0.036").await;
     assert_eq!(cfg("palh0"), "-93", "stays disabled");
@@ -350,8 +351,9 @@ async fn boot_config_units_applied_once() {
     // and come back, also when typed as "225F" (before other values of the request)
     let vals = vec![("pidd".to_string(), "6".to_string()), ("sp".to_string(), "225f".to_string())];
     http::api::api_set(&app, "test", vals).await;
-    wait_for("Fahrenheit", || cfg("palh1") == "165" && cfg("pidi") == "0.02" && cfg("pidd") == "6").await;
-    assert_eq!((cfg("u"), cfg("palh0")), ("F".into(), "-199".into()));
+    wait_for("Fahrenheit", || cfg("u") == "F" && cfg("palh1") == "165" && cfg("pidi") == "0.02" && cfg("pidd") == "6")
+        .await;
+    assert_eq!(cfg("palh0"), "-199");
     app.device.set_setpoint("107C").unwrap();
     wait_for("Celsius again", || cfg("palh1") == "74").await;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;

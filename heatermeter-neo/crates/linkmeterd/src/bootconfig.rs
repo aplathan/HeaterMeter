@@ -101,7 +101,7 @@ fn state_path(app: &AppRef) -> PathBuf {
 }
 
 /// Values applied earlier, exactly as written in the file.
-fn load_state(app: &AppRef) -> State {
+pub(crate) fn load_state(app: &AppRef) -> State {
     std::fs::read_to_string(state_path(app)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
@@ -138,6 +138,16 @@ async fn apply_units(app: AppRef, units: char, raw: String) {
                 None => units.to_string(),
             };
             let _ = app.device.set_setpoint(&value);
+            // Notice the change at once: somebody may switch back right after
+            // it, and that must not look like a failure to be tried again
+            for _ in 0..100 {
+                let now = app.device.read(|c| c.config().and_then(|m| m.get("u")).map(|v| v.as_str()));
+                if now.is_some_and(|u| u == units.to_string()) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            continue;
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
@@ -362,7 +372,11 @@ pub async fn apply_file(app: &AppRef, path: &Path) -> Vec<String> {
         let secrets: Vec<String> = applied.iter().filter(|k| SECRETS.contains(&k.as_str())).cloned().collect();
         if !secrets.is_empty() {
             let stamp = chrono_like_now();
-            if let Err(e) = std::fs::write(path, redact(&text, &secrets, &stamp)) {
+            let new = redact(&text, &secrets, &stamp);
+            // In one step, so that a power cut leaves the old file or the new
+            // one; straight into the file if the folder cannot be written
+            let done = crate::config::write_private(path, new.as_bytes()).or_else(|_| std::fs::write(path, &new));
+            if let Err(e) = done {
                 log.push(format!("cannot rewrite {}: {e}", path.display()));
             }
         }
