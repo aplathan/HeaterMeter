@@ -5,4 +5,5 @@ target/
 
 # Personal settings with passwords and tokens: never commit
 /local/*
+!/local/heatermeter-asetukset-*.json
 !/local/set-secrets.py
