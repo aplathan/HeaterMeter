@@ -1,4 +1,4 @@
-import { readFileSync, renameSync } from 'node:fs'
+import { readFileSync, renameSync, copyFileSync } from 'node:fs'
 import { defineConfig } from 'vite'
 import { svelte } from '@sveltejs/vite-plugin-svelte'
 
@@ -15,7 +15,11 @@ export default defineConfig({
         this.emitFile({ type: 'asset', fileName: 'fonts-license.txt', source: ['baloo-2', 'm-plus-rounded-1c'].map(read).join('\n\n') })
       },
     },
-    { name: 'index', closeBundle: () => renameSync('dist-site/site.html', 'dist-site/index.html') },
+    { name: 'index', closeBundle: () => {
+      renameSync('dist-site/site.html', 'dist-site/index.html')
+      // the picture of a pasted link, at a fixed address
+      copyFileSync('src/site/preview.png', 'dist-site/preview.png')
+    } },
   ],
   server: { proxy: { '/api': target } },
   build: { outDir: 'dist-site', emptyOutDir: true, target: 'es2020', rollupOptions: { input: 'site.html' } },

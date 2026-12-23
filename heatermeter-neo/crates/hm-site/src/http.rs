@@ -102,12 +102,12 @@ async fn same_origin(req: Request, next: Next) -> Response {
 }
 
 async fn index(State(app): S) -> Response {
-    page(&app)
+    page(&app, "")
 }
 
-fn page(app: &App) -> Response {
+fn page(app: &App, preview: &str) -> Response {
     let Some(f) = Assets::get("index.html") else { return StatusCode::NOT_FOUND.into_response() };
-    let html = themed(&String::from_utf8_lossy(&f.data), app.store.theme());
+    let html = themed(&String::from_utf8_lossy(&f.data), app.store.theme()).replacen("<!--preview-->", preview, 1);
     ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
 }
 
@@ -116,7 +116,50 @@ pub fn themed(html: &str, theme: &str) -> String {
     html.replacen("<html", &format!("<html data-skin=\"{theme}\""), 1)
 }
 
-async fn asset(State(app): S, method: Method, uri: Uri) -> Response {
+fn escape(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+}
+
+/// What Slack, iMessage, WhatsApp and others show for a pasted link (Open
+/// Graph). They keep it for long, so there are no temperatures in it.
+fn preview(app: &App, path: &str, h: &HeaderMap) -> String {
+    let host = h.get(header::HOST).and_then(|v| v.to_str().ok()).unwrap_or("");
+    if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b".-:".contains(&b)) {
+        return String::new();
+    }
+    let cooks = app.store.cooks(false).unwrap_or_default();
+    let picked = path.strip_prefix("g/").and_then(|p| p.parse::<i64>().ok());
+    let cook = match picked {
+        Some(id) => cooks.iter().find(|c| c.id == id),
+        None => cooks.iter().find(|c| c.current && !path.starts_with('g')),
+    };
+    let title = cook.map(|c| c.name.as_str()).filter(|n| !n.is_empty()).unwrap_or("HeaterMeter");
+    let text = if cook.is_some_and(|c| c.current) {
+        "Seuraa grillausta livenä: lämpötilat, valmistumisarvio ja puuhakas possu."
+    } else {
+        "Grillin lämpötilat livenä ja aiemmat grillaukset."
+    };
+    let (title, scheme) = (escape(title), if host.starts_with("127.0.0.1") { "http" } else { "https" });
+    let image = format!("{scheme}://{host}/preview.png");
+    [
+        ("property=\"og:type\"", "website"),
+        ("property=\"og:site_name\"", "HeaterMeter"),
+        ("property=\"og:locale\"", "fi_FI"),
+        ("property=\"og:url\"", &format!("{scheme}://{host}/{}", escape(path))),
+        ("property=\"og:title\"", &title),
+        ("property=\"og:description\"", text),
+        ("name=\"description\"", text),
+        ("property=\"og:image\"", &image),
+        ("property=\"og:image:width\"", "1200"),
+        ("property=\"og:image:height\"", "630"),
+        ("property=\"og:image:alt\"", "Hymyilevä vihreä kamado ja tonttulakkinen possu"),
+        ("name=\"twitter:card\"", "summary_large_image"),
+    ]
+    .map(|(k, v)| format!("<meta {k} content=\"{v}\" />"))
+    .join("\n    ")
+}
+
+async fn asset(State(app): S, method: Method, uri: Uri, h: HeaderMap) -> Response {
     if !method.is_safe() {
         return StatusCode::METHOD_NOT_ALLOWED.into_response();
     }
@@ -129,7 +172,7 @@ async fn asset(State(app): S, method: Method, uri: Uri) -> Response {
     } else if p != "index.html" && p.contains('.') {
         StatusCode::NOT_FOUND.into_response()
     } else {
-        page(&app)
+        page(&app, &preview(&app, p, &h))
     }
 }
 
