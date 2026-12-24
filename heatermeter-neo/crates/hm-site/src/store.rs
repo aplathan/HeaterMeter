@@ -98,6 +98,7 @@ const SCHEMA: &str = "
 PRAGMA journal_mode=WAL;
 PRAGMA synchronous=NORMAL;
 PRAGMA busy_timeout=5000;
+PRAGMA temp_store=MEMORY;
 CREATE TABLE IF NOT EXISTS cooks(
   id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL DEFAULT '', notes TEXT NOT NULL DEFAULT '',
   started INTEGER NOT NULL, last INTEGER NOT NULL, hidden INTEGER NOT NULL DEFAULT 0,
@@ -120,6 +121,9 @@ impl Store {
         let mut st = Self::init(Connection::open(path)?)?;
         let ro = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         ro.busy_timeout(std::time::Duration::from_secs(5))?;
+        // The container has no folder for temporary files, and sorting a long
+        // cook would want one
+        ro.pragma_update(None, "temp_store", "MEMORY")?;
         st.reader = Some(Mutex::new(ro));
         Ok(st)
     }
