@@ -133,10 +133,10 @@ fn healthcheck(addr: &str) -> bool {
 }
 
 /// False when no cook is going on.
-fn mark(db: &Path, text: &str) -> store::Res<bool> {
+fn mark(db: &Path, text: &str, at: i64) -> store::Res<bool> {
     let st = store::Store::open(db)?;
     let cook = st.cooks(true)?.into_iter().find(|c| c.current);
-    cook.map_or(Ok(false), |c| st.add_mark(c.id, now(), text))
+    cook.map_or(Ok(false), |c| st.add_mark(c.id, at, text))
 }
 
 #[tokio::main]
@@ -157,7 +157,12 @@ async fn main() {
             }
         },
         // a mark on the timeline of the cook that is going on, beside the running site
-        ["mark", text] if !text.trim().is_empty() => match mark(Path::new(&db), text.trim()) {
+        ["mark", text, ref at @ ..] if !text.trim().is_empty() && at.len() < 2 => match at
+            .first()
+            .map_or(Ok(now()), |t| t.parse())
+            .map_err(|e| format!("time: {e}"))
+            .and_then(|t| mark(Path::new(&db), text.trim(), t).map_err(|e| e.to_string()))
+        {
             Ok(true) => return println!("marked"),
             other => {
                 eprintln!("not marked: {other:?}");
@@ -171,7 +176,7 @@ async fn main() {
             };
         }
         _ => {
-            eprintln!("usage: hm-site [healthcheck | backup FILE | forget FILE | mark TEXT]");
+            eprintln!("usage: hm-site [healthcheck | backup FILE | forget FILE | mark TEXT [UNIX TIME]]");
             std::process::exit(2);
         }
     }
